@@ -5,6 +5,7 @@ import { encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel } fr
 import { metadataOptions, readMetadata } from './metadata.js';
 import { applyTemplate, DEFAULT_TEMPLATE } from './template.js';
 import { CITE_EXTENSION, cslToBiblatex } from './citations.js';
+import { expandSnippets } from './snippets.js';
 import type { AstNode, PublishOptions, PublishingDiagnostic, RenderResult } from './types.js';
 
 type Context = {
@@ -21,10 +22,11 @@ type Context = {
 const BLOCK_TYPES = new Set(['document', 'heading', 'paragraph', 'block_quote', 'list', 'definition_list',
   'code_block', 'table', 'figure_group', 'admonition', 'div', 'line_block', 'raw_block', 'section', 'include',
   'thematic_break', 'comment', 'footnote', 'link_reference_definition', 'abbreviation_def', 'citation_definition',
-  'directive', 'block_extension']);
+  'directive', 'block_extension', 'leaf_extension', 'snippet_definition']);
 
-export function renderAst(document: AstNode, supplied: PublishOptions = {}): RenderResult {
-  if (document.type !== 'document') throw new TypeError(`Expected a Carve document AST, got ${document.type}`);
+export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderResult {
+  if (tree.type !== 'document') throw new TypeError(`Expected a Carve document AST, got ${tree.type}`);
+  const document = expandSnippets(tree, supplied);
   const metadata = readMetadata(document);
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
   const context: Context = { options, diagnostics: [], footnotes: collect(document, 'footnote', 'key'),
@@ -171,7 +173,7 @@ function renderBlock(node: AstNode, context: Context): string {
   if (node.caption && node.type !== 'table' && !context.inFigure) return figure(node, context);
   switch (node.type) {
     case 'document': return renderChildren(node.children ?? [], context, true);
-    case 'frontmatter': case 'footnote': case 'link_reference_definition': case 'abbreviation_def': case 'citation_definition': return '';
+    case 'frontmatter': case 'footnote': case 'link_reference_definition': case 'abbreviation_def': case 'citation_definition': case 'snippet_definition': return '';
     case 'heading': return heading(node, context);
     case 'paragraph': case 'cell_paragraph': return renderChildren(node.children ?? [], context);
     case 'section': case 'include': return renderChildren(node.children ?? [], context, true);
@@ -194,6 +196,8 @@ function renderBlock(node: AstNode, context: Context): string {
     case 'comment': diagnostic(context, node, 'comment-dropped', 'Comments are not printed.', 'dropped'); return '';
     case 'directive': return directive(node, context);
     case 'block_extension': return blockExtension(node, context);
+    // A leaf extension line with no renderer is its label as a block (C2-H-218).
+    case 'leaf_extension': return renderChildren(node.children ?? [], context);
     default:
       if (!BLOCK_TYPES.has(node.type)) return renderInline(node, context);
       diagnostic(context, node, 'unsupported-block', `Unsupported block ${node.type} was preserved as readable text.`, 'degraded');
