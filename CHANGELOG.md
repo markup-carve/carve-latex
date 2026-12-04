@@ -16,6 +16,7 @@ Notable changes to `@markup-carve/carve-latex`.
 ### Added
 
 - A thematic break with `{.page-break}` starts a new page (`\clearpage`) and draws no rule (#50).
+- Named snippets print their value, and a leaf extension line prints its label as a paragraph (#53).
 
 ## [0.1.4] - 2026-11-12
 
