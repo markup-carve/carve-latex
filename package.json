@@ -46,7 +46,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@markup-carve/carve": "github:markup-carve/carve-js#c09f4250a541ad80d8aff0028860c839b2504006",
+    "@markup-carve/carve": "^0.2.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

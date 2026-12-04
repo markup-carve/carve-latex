@@ -4,7 +4,7 @@ Notable changes to `@markup-carve/carve-latex`.
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-11-27
+## [0.2.0] - 2026-12-04
 
 ### Breaking
 
