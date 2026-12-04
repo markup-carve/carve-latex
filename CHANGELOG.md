@@ -4,6 +4,8 @@ Notable changes to `@markup-carve/carve-latex`.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
 ### Breaking
 
 - Ported to Carve 0.2: the renderer reads the 0.2 tree (AST contract 2.0), and `readAst()` and `--from-json` refuse a 0.1 tree. It requires `@markup-carve/carve` 0.2 (#45).

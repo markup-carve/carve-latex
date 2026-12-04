@@ -164,7 +164,7 @@ Every unsupported or target-specific construct is classified as `normalized`, `d
 ```js
 import { renderCarve, renderAst, readAst, compileCarve, readProject, reportToSarif } from '@markup-carve/carve-latex'
 
-const rendered = renderCarve('# Paper\n\nText.')
+const rendered = renderCarve('= Paper\n\nText.')
 const fromAst = renderAst(readAst(treeJson), { documentClass: 'book' })
 const compiled = compileCarve(source, { bibliography: ['refs.bib'] }, { output: 'paper.pdf' })
 ```
