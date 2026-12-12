@@ -8,11 +8,11 @@ Notable changes to `@markup-carve/carve-latex`.
 
 ### Fixes
 
-- Checked LaTeX export against the Carve 0.2.1 release cut, including its typed public API and updated punctuation output.
+- LaTeX export works with the published Carve 0.2.1 engine, including its typed public API and the new long-arrow output (#58).
 
 ### Improvements
 
-- Resolve the Carve 0.2.1 engine cut during release verification.
+- Require the published Carve 0.2.1 package instead of the release cut (#58).
 
 
 ## [0.2.0] - 2026-12-04
