@@ -3,15 +3,15 @@ import test from 'node:test';
 import { parse, encodeTree } from '@markup-carve/carve';
 import { carveExtensions, citeExtension, parseCarve, readAst, renderAst } from '../dist/index.js';
 
-test('parseCarve returns a resolved tree of AST contract 2.0', () => {
+test('parseCarve returns a resolved tree of AST contract 3.0', () => {
   const tree = parseCarve('= Plan\n\nSee </#Plan>.\n');
-  assert.equal(tree.astVersion, '2.0');
+  assert.equal(tree.astVersion, '3.0');
   assert.equal(tree.children[0].generatedId, 'Plan');
   assert.equal(tree.children[1].children[1].href, '#Plan');
 });
 
-test('readAst accepts a 2.0 tree, bare or as JSON text', () => {
-  const tree = { type: 'document', astVersion: '2.0', children: [{ type: 'paragraph', children: [{ type: 'text', value: 'A' }] }] };
+test('readAst accepts a 3.0 tree, bare or as JSON text', () => {
+  const tree = { type: 'document', astVersion: '3.0', children: [{ type: 'paragraph', children: [{ type: 'text', value: 'A' }] }] };
   assert.equal(readAst(tree).children[0].children[0].value, 'A');
   assert.equal(readAst(JSON.stringify(tree)).children[0].children[0].value, 'A');
 });

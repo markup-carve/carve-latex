@@ -4,6 +4,17 @@ Notable changes to `@markup-carve/carve-latex`.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-12
+
+### Fixes
+
+- Checked LaTeX export against the Carve 0.2.1 release cut, including its typed public API and updated punctuation output.
+
+### Improvements
+
+- Resolve the Carve 0.2.1 engine cut during release verification.
+
+
 ## [0.2.0] - 2026-12-04
 
 ### Breaking
