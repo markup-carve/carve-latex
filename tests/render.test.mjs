@@ -8,7 +8,7 @@ import * as templateModule from '../dist/template.js';
 const text = (value) => ({ type: 'text', value });
 const paragraph = (...children) => ({ type: 'paragraph', children });
 const cellParagraph = (...children) => ({ type: 'cell_paragraph', children });
-// AST contract 2.0 (T-035): rows sit in head, body and foot groups, a leading
+// AST contract 3.0 (T-035): rows sit in head, body and foot groups, a leading
 // run of all-header rows forms the head as the engine groups it.
 const tableNode = (rows, extra = {}) => {
   let head = 0;
