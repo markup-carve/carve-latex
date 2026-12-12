@@ -169,7 +169,7 @@ const fromAst = renderAst(readAst(treeJson), { documentClass: 'book' })
 const compiled = compileCarve(source, { bibliography: ['refs.bib'] }, { output: 'paper.pdf' })
 ```
 
-The renderer consumes the canonical tree (AST contract 2.0) directly. It does not translate rendered HTML back into document structure. `parseCarve()` returns that tree as JSON data, and `readAst()` validates a tree from elsewhere with the engine's `decodeTree`, so a 0.1 tree is refused instead of rendered wrong.
+The renderer consumes the canonical tree (AST contract 3.0) directly. It does not translate rendered HTML back into document structure. `parseCarve()` returns that tree as JSON data, and `readAst()` validates a tree from elsewhere with the engine's `decodeTree`, so a 0.1 tree is refused instead of rendered wrong.
 
 ## Security
 

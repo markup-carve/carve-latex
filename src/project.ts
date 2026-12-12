@@ -116,19 +116,19 @@ export function readProject(path: string, options: ProjectOptions = {}): Project
     };
     const parsed = parseWithDiagnostics(source, { extensions,
       ...(resolver && containment !== undefined ? { includes: { resolver, file: relative(containment, chapter) } } : {}) });
-    const document = JSON.parse(encodeTree(parsed.document)) as AstNode;
+    const document = JSON.parse(encodeTree(parsed.tree)) as AstNode;
     if (resolver) {
       // A warning carries the path the directive wrote and the engine's own
       // message, never the resolver's host path (C2-N include diagnostics).
       for (const item of parsed.diagnostics) if (item.code.startsWith('include-')) includeWarnings.push(includeWarning(item, document, chapter, toAbsolute));
-      for (const dependency of includeDependencies_(parsed.document)) {
+      for (const dependency of includeDependencies_(parsed.tree)) {
         const file = toAbsolute(dependency);
         if (file && !includeDependencies.includes(file)) includeDependencies.push(file);
       }
     }
     return flattenIncludes(document.children ?? [], readSource, toAbsolute);
   });
-  return { document: { type: 'document', astVersion: '2.0', children }, manifest, publish: { ...(manifest.publish ?? {}), assetRoot: root }, includeWarnings, includeDependencies };
+  return { document: { type: 'document', astVersion: '3.0', children }, manifest, publish: { ...(manifest.publish ?? {}), assetRoot: root }, includeWarnings, includeDependencies };
 }
 
 function includeDependencies_(document: Parameters<typeof includeDependencies>[0]): string[] {
