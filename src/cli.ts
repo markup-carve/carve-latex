@@ -10,7 +10,7 @@ if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) usage(0
 if (argv.includes('--version')) { console.log((JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version); process.exit(0); }
 
 const valueFlags = new Set(['--output', '-o', '--report', '--class', '--template', '--title', '--author', '--lang',
-  '--margin', '--bibliography', '--cite-style', '--source-date-epoch', '--project', '--bundle', '--sarif', '--fail-on', '--preset', '--csl', '--doi']);
+  '--margin', '--bibliography', '--cite-style', '--source-date-epoch', '--project', '--bundle', '--sarif', '--fail-on', '--preset', '--csl', '--doi', '--asset-root']);
 let input: string | undefined;
 for (let index = 0; index < argv.length; index += 1) {
   const arg = argv[index]!;
@@ -55,6 +55,7 @@ if (flag('--doi')) {
 }
 const documentClass = flag('--class'); const template = flag('--template'); const title = flag('--title');
 const author = flag('--author'); const lang = flag('--lang'); const margin = flag('--margin'); const citeStyle = flag('--cite-style');
+const extraAssetRoots = flag('--asset-root')?.split(',').filter(Boolean).map((root) => resolve(root));
 const preset = flag('--preset') as PublishOptions['preset'];
 const options: PublishOptions = {
   ...(project?.publish ?? {}),
@@ -70,6 +71,7 @@ const options: PublishOptions = {
   ...(citeStyle ? { citeStyle } : {}),
   ...(preset ? { preset } : {}),
   assetRoot,
+  ...(extraAssetRoots ? { assetRoots: [...(project?.publish.assetRoots ?? [assetRoot]), ...extraAssetRoots] } : {}),
   ...(has('--toc') ? { tableOfContents: true } : {}),
   ...(has('--index') ? { index: true } : {}),
   ...(has('--glossaries') ? { glossaries: true } : {}),
@@ -138,6 +140,7 @@ Outputs LaTeX by default. Use --pdf to compile with LuaLaTeX.
   --csl A,B                import CSL JSON bibliography files
   --doi A,B                resolve DOI metadata explicitly
   --cite-style STYLE       BibLaTeX style
+  --asset-root A,B         also load local images from these directories
   --toc --index            generate navigation aids
   --glossaries             enable glossaries-extra
   --strict                 reject degraded/dropped content

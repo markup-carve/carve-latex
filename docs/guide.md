@@ -39,6 +39,7 @@ carve-latex paper.crv --strict --output paper.tex
 carve-latex trusted.crv --allow-raw-latex --pdf
 carve-latex --project book.carve-latex.yml --bundle dist/book --quality-gate
 carve-latex paper.crv --pdfa --tagged-pdf --pdf
+carve-latex paper.crv --asset-root ../shared/figures --pdf
 carve-latex paper.crv --csl library.json --doi 10.1000/example --pdf
 ```
 
@@ -175,10 +176,13 @@ The renderer consumes the canonical tree (AST contract 3.0) directly. It does no
 
 - LuaLaTeX runs with `--no-shell-escape`.
 - Remote and `data:` images are never fetched automatically.
+- Local images load only from the document's directory, or from the project directory and `includeRoot` in a project. Symlinks are followed before the check. An image elsewhere is dropped and reported as `image-outside-root`; add its directory with `--asset-root A,B`, or set the `assetRoots` option (absolute paths) in the library or a project's `publish` settings. `assetRoots` replaces the default, and an empty list refuses every local image.
 - TeX-sensitive authored text, URLs, labels and index entries are escaped separately.
 - Code and inert raw blocks are emitted as character tokens, so environment delimiters cannot escape into executable TeX.
 - Potentially executable TeX primitives in math are degraded to visible text and reported.
 - Raw content is passed through only when explicitly labeled `latex` or `tex` and `--allow-raw-latex` is set.
+- A `^` in a URL, path or bibliography entry cannot form TeX's `^^5c` notation.
+- Bibliography files are trusted input: BibLaTeX runs the TeX commands in them, and frontmatter may name any local `.bib` file. Check both before you build an untrusted document.
 - Compilation uses argument arrays rather than a command shell.
 - Canonical AST validation remains the responsibility of the Carve engine at the input boundary.
 - DOI lookup happens only when explicitly requested; ordinary builds perform no metadata network access.

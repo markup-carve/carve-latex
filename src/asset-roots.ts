@@ -1,0 +1,37 @@
+import { realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { PublishOptions } from './types.js';
+
+/** The directories local images may load from: `assetRoots`, or the base directory alone. */
+export function assetRoots(options: PublishOptions): string[] {
+  for (const root of options.assetRoots ?? []) {
+    if (!isAbsolute(root)) throw new Error(`Asset root must be an absolute path: ${root}`);
+    if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Asset root is not a directory: ${root}`);
+  }
+  return options.assetRoots ?? [resolve(options.assetRoot ?? process.cwd())];
+}
+
+// What graphicx appends to a name it does not find as written.
+const EXTENSIONS = ['', ...['pdf', 'png', 'jpg', 'jpeg', 'jbig2', 'jb2', 'mps', 'eps'].flatMap((name) => [`.${name}`, `.${name.toUpperCase()}`])];
+
+/** Whether the path TeX will open lies inside one of the roots, symlinks followed. */
+export function insideAssetRoots(path: string, options: PublishOptions): boolean {
+  // TeX's file search expands a leading "~" and "$VAR" itself.
+  if (/^[~$]/.test(path)) return false;
+  const target = resolve(options.assetRoot ?? process.cwd(), path);
+  const roots = assetRoots(options).map(realPath);
+  return EXTENSIONS.every((extension) => {
+    const file = realPath(target + extension);
+    return roots.some((root) => {
+      const local = relative(root, file);
+      return local !== '..' && !local.startsWith(`..${sep}`) && !isAbsolute(local);
+    });
+  });
+}
+
+/** The real path, resolving the part that exists when the file itself does not. */
+function realPath(path: string): string {
+  try { return realpathSync(path); } catch { /* missing: resolve its directory */ }
+  const parent = dirname(path);
+  return parent === path ? path : join(realPath(parent), relative(parent, path));
+}

@@ -8,7 +8,21 @@ export function escapeLatex(value: string): string {
 }
 
 export function escapeUrl(value: string): string {
-  return value.replace(/[{}%\\#&_]/g, (character) => character === '\\' ? '%5C' : `\\${character}`);
+  return value.replace(/[{}%\\#&_^]/g, (character) => character === '\\' ? '\\%5C' : character === '^' ? '\\%5E' : `\\${character}`);
+}
+
+/**
+ * A file name as TeX will open it. TeX decodes `^^2e` to a character while it
+ * reads, even inside \detokenize, drops quotes and control characters, and
+ * expands `$VAR`, so none of those may stay.
+ */
+export function texPath(value: string): string {
+  return value.replaceAll('\\', '/').replace(/[{}%#^$"\u0000-\u001f\u007f]/g, '');
+}
+
+/** A BibLaTeX field value. Biber copies it into a file TeX reads, where `^^5c` is a backslash. */
+export function bibField(value: string): string {
+  return value.replace(/[{}\\%#]/g, '').replace(/\^{2,}/g, '^').replace(/\s+/g, ' ').trim();
 }
 
 export function encodeLiteralBlock(value: string): string {

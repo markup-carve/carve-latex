@@ -1,5 +1,5 @@
 import type { PublishOptions } from './types.js';
-import { escapeLatex } from './escape.js';
+import { escapeLatex, texPath } from './escape.js';
 import { isAbsolute, resolve } from 'node:path';
 
 export const DEFAULT_TEMPLATE = String.raw`{{documentMetadata}}
@@ -87,7 +87,7 @@ export function applyTemplate(template: string, body: string, options: Required<
 function safeIndex(value: string): string { return /^[A-Za-z][A-Za-z0-9_-]*$/.test(value) ? value : ''; }
 
 function resolveAsset(value: string, root?: string): string { return root && !isAbsolute(value) ? resolve(root, value) : value; }
-function latexPath(value: string): string { return `\\detokenize{${value.replaceAll('\\', '/').replace(/[{}%#\r\n]/g, '')}}`; }
+function latexPath(value: string): string { return `\\detokenize{${texPath(value)}}`; }
 
 function languageName(lang: string): string {
   return ({ en: 'english', de: 'german', fr: 'french', es: 'spanish', it: 'italian', pt: 'portuguese' } as Record<string, string>)[lang] ?? lang;

@@ -36,7 +36,10 @@ export interface PublishOptions {
   documentClass?: DocumentClass;
   template?: string;
   preset?: 'article' | 'book' | 'thesis' | 'journal' | 'technical-report';
+  /** Directory that relative asset paths resolve against. */
   assetRoot?: string;
+  /** Absolute directories local images may load from. Replaces the default, `assetRoot`. */
+  assetRoots?: string[];
   standalone?: boolean;
   title?: string;
   author?: string;
