@@ -128,7 +128,7 @@ export function readProject(path: string, options: ProjectOptions = {}): Project
     }
     return flattenIncludes(document.children ?? [], readSource, toAbsolute);
   });
-  return { document: { type: 'document', astVersion: '3.0', children }, manifest, publish: { ...(manifest.publish ?? {}), assetRoot: root }, includeWarnings, includeDependencies };
+  return { document: { type: 'document', astVersion: '3.0', children }, manifest, publish: { ...(manifest.publish ?? {}), assetRoot: root, assetRoots: manifest.publish?.assetRoots ?? [...new Set([root, ...(containment === undefined ? [] : [containment])])] }, includeWarnings, includeDependencies };
 }
 
 function includeDependencies_(document: Parameters<typeof includeDependencies>[0]): string[] {

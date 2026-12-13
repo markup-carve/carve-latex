@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel } from './escape.js';
+import { insideAssetRoots } from './asset-roots.js';
+import { bibField, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
 import { metadataOptions, readMetadata } from './metadata.js';
 import { applyTemplate, DEFAULT_TEMPLATE } from './template.js';
 import { CITE_EXTENSION, cslToBiblatex } from './citations.js';
@@ -703,7 +704,12 @@ function imageCommand(node: AstNode, context: Context): string {
     return `\\fbox{${escapeLatex(String(node.alt ?? 'image'))}}`;
   }
   const path = context.options.assetRoot && !isAbsolute(source) ? resolve(context.options.assetRoot, source) : source;
-  const safePath = path.replaceAll('\\', '/').replace(/[{}%#\r\n]/g, '');
+  const safePath = texPath(path);
+  // Checked after the characters are removed: `.{}./` becomes `../`.
+  if (!insideAssetRoots(safePath, context.options)) {
+    diagnostic(context, node, 'image-outside-root', `Image ${source} is outside the asset roots.`, 'dropped');
+    return `\\fbox{${escapeLatex(String(node.alt ?? 'image'))}}`;
+  }
   if (safePath !== path) diagnostic(context, node, 'image-path-normalized', 'TeX-special characters were removed from the local image path.', 'normalized');
   const authoredWidth = attr(node, 'width') ?? '';
   const fraction = /^(?:0?\.\d+|1(?:\.0+)?|0)$/.test(authoredWidth) ? Number(authoredWidth) : NaN;
@@ -762,10 +768,10 @@ function prepareBibliography(context: Context): void {
       continue;
     }
     const values = attrs(definition) as Record<string, string>;
-    const author = bibtex(values?.author ?? 'Unknown'); const year = bibtex(values?.year ?? 'n.d.');
-    const note = bibtex(plain(definition));
+    const author = bibField(values?.author ?? 'Unknown'); const year = bibField(values?.year ?? 'n.d.');
+    const note = bibField(plain(definition));
     const type = ['article', 'book', 'inproceedings', 'incollection', 'thesis', 'report', 'online', 'misc'].includes(String(values.type)) ? values.type : 'misc';
-    const fields = { author, year, title: bibtex(values?.title ?? note), journal: bibtex(values?.journal ?? ''), publisher: bibtex(values?.publisher ?? ''), doi: bibtex(values?.doi ?? ''), url: bibtex(values?.url ?? ''), note };
+    const fields = { author, year, title: bibField(values?.title ?? note), journal: bibField(values?.journal ?? ''), publisher: bibField(values?.publisher ?? ''), doi: bibField(values?.doi ?? ''), url: bibField(values?.url ?? ''), note };
     entries.push(`@${type}{${key},\n${Object.entries(fields).filter(([, value]) => value).map(([name, value]) => `  ${name} = {${value}}`).join(',\n')}\n}`);
   }
   if (entries.length > 0) {
@@ -778,8 +784,6 @@ function prepareGlossary(context: Context): void {
   if (!context.options.glossaries || context.abbreviations.size === 0) return;
   context.options.generatedGlossary = [...context.abbreviations].map(([abbr, node]) => `\\newacronym{${safeLabel(abbr)}}{${escapeLatex(abbr)}}{${escapeLatex(String(node.expansion ?? ''))}}`).join('\n');
 }
-
-function bibtex(value: string): string { return value.replace(/[{}\\%#]/g, '').replace(/\s+/g, ' ').trim(); }
 
 function diagnostic(context: Context, node: AstNode, code: string, message: string, fidelity: PublishingDiagnostic['fidelity']): void {
   const pos = node.pos as { file?: string; startLine?: number; startColumn?: number; startOffset?: number } | undefined;

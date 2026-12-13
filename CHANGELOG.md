@@ -4,6 +4,16 @@ Notable changes to `@markup-carve/carve-latex`.
 
 ## [Unreleased]
 
+### Breaking
+
+- Local images load only from the document's directory, or from the project directory and `includeRoot` in a project. An absolute path, `../` or a symlink that leads elsewhere is dropped and reported as `image-outside-root`. `--asset-root A,B` adds directories, and the `assetRoots` option replaces the default; `[]` refuses every local image. Building an untrusted document before this change could copy any image or PDF the process can read into the output.
+- Library callers without an `assetRoot` are limited to the working directory. A caller that runs `prepareDiagrams()` and `renderAst()` itself must list the diagram directory in `assetRoots`; `compileAst()` does this already.
+
+### Fixes
+
+- Document text can no longer inject TeX through caret notation. TeX reads `^^5c` as a backslash, and a link target, an image or bibliography path, or a bibliography entry carried it through unescaped, so compiling an untrusted document could read files and run Lua code. `^` is written as `%5E` in URLs, removed from paths, and a run of carets in a bibliography field becomes one. Compile untrusted documents only with this version or later.
+- Quotes, `$` and control characters are removed from image and bibliography paths, because TeX drops or expands them itself.
+
 ## [0.2.1] - 2026-12-12
 
 ### Fixes

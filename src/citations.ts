@@ -1,5 +1,6 @@
 import type { ExtensionDefinition } from '@markup-carve/carve';
 import type { PublishOptions } from './types.js';
+import { bibField } from './escape.js';
 
 type CslName = { family?: string; given?: string; literal?: string };
 type CslItem = { id?: string; DOI?: string; URL?: string; type?: string; title?: string; author?: CslName[]; issued?: { 'date-parts'?: number[][] }; 'container-title'?: string; publisher?: string };
@@ -12,7 +13,7 @@ export function cslToBiblatex(input: unknown): string {
     const author = item.author?.map((name) => name.literal ?? [name.family, name.given].filter(Boolean).join(', ')).join(' and ');
     const year = item.issued?.['date-parts']?.[0]?.[0];
     const fields = { author, year, title: item.title, journaltitle: item['container-title'], publisher: item.publisher, doi: item.DOI, url: item.URL };
-    return `@${types[item.type ?? ''] ?? 'misc'}{${key},\n${Object.entries(fields).filter(([, value]) => value !== undefined).map(([name, value]) => `  ${name} = {${bib(String(value))}}`).join(',\n')}\n}`;
+    return `@${types[item.type ?? ''] ?? 'misc'}{${key},\n${Object.entries(fields).filter(([, value]) => value !== undefined).map(([name, value]) => `  ${name} = {${bibField(String(value))}}`).join(',\n')}\n}`;
   }).join('\n\n');
 }
 
@@ -24,7 +25,6 @@ export async function fetchDoiCitation(doi: string): Promise<unknown> {
 }
 
 function safe(value: string): string { return value.replace(/[^A-Za-z0-9:._-]+/g, '-').replace(/^-|-$/g, '') || 'citation'; }
-function bib(value: string): string { return value.replace(/[{}\\%#]/g, '').replace(/\s+/g, ' ').trim(); }
 
 // Citations have no core form in 0.2 (C2-I-101): `:cite[key]` is the
 // C2-X-058 inline extension, and carve-js keeps its own matcher internal, so

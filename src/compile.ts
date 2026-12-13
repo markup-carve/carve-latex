@@ -6,11 +6,14 @@ import { createHash } from 'node:crypto';
 import type { AstNode, CompileOptions, CompileResult, PdfQualityReport, PublishOptions } from './types.js';
 import { renderAst } from './render.js';
 import { prepareDiagrams } from './assets.js';
+import { assetRoots } from './asset-roots.js';
 
 export function compileAst(document: AstNode, publish: PublishOptions = {}, compile: CompileOptions = {}): CompileResult {
   const temporary = compile.workDir ? resolve(compile.workDir) : mkdtempSync(join(tmpdir(), 'carve-latex-'));
   mkdirSync(temporary, { recursive: true });
-  const rendered = renderAst(publish.renderDiagrams ? prepareDiagrams(document, temporary) : document, publish);
+  const rendered = publish.renderDiagrams
+    ? renderAst(prepareDiagrams(document, temporary), { ...publish, assetRoots: [...assetRoots(publish), join(temporary, 'assets')] })
+    : renderAst(document, publish);
   const output = resolve(compile.output ?? 'document.pdf');
   const job = basename(output, '.pdf');
   const texPath = join(temporary, `${job}.tex`);
