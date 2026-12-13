@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { insideAssetRoots } from './asset-roots.js';
+import { fragment, nodeId, walk } from './chapters.js';
 import { bibField, bibVerbatim, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
 import { metadataOptions, readMetadata } from './metadata.js';
 import { applyTemplate, DEFAULT_TEMPLATE } from './template.js';
@@ -20,6 +21,13 @@ type Context = {
   citationDefinitions: Map<string, AstNode>;
   abbreviations: Map<string, AstNode>;
   path: string[];
+  /** Labels of the ids that links in the document point at. */
+  linked: Set<string>;
+  /** The first link written to each of those labels. */
+  links: Map<string, AstNode>;
+  /** Set inside a heading, caption or term, where the id of an inline cannot carry its own label. */
+  moving?: boolean;
+  depth: { list: number; itemize: number; enumerate: number };
 };
 
 // The braces keep a following `*` or `[` out of the command, and \leavevmode
@@ -39,9 +47,10 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
   const context: Context = { options, diagnostics: [], footnotes: collect(document, 'footnote', 'key'),
     citations: new Map(), citationDefinitions: citationDefinitions(document),
-    abbreviations: collect(document, 'abbreviation_def', 'key'), openFootnotes: new Set(), path: [] };
+    abbreviations: collect(document, 'abbreviation_def', 'key'), openFootnotes: new Set(), path: [],
+    linked: linkedLabels(document), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
-  const body = renderChildren(document.children ?? [], context, true);
+  const body = settleLinks(renderChildren(document.children ?? [], context, true), context);
   prepareBibliography(context);
   prepareGlossary(context);
   validatePreset(context, document);
@@ -58,6 +67,52 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
     metadata,
     report: { schemaVersion: 2, sourceFormat: 'carve-ast', targetFormat: 'latex', diagnostics: context.diagnostics, summary },
   };
+}
+
+/** The labels of every id that a link in the document names. */
+function linkedLabels(document: AstNode): Set<string> {
+  const ids = new Set<string>(); const targets = new Set<string>();
+  walk(document, (node) => {
+    const id = nodeId(node); const target = node.type === 'link' ? fragment(node.href) : undefined;
+    if (id !== undefined) ids.add(id);
+    if (target !== undefined) targets.add(target);
+  });
+  return new Set([...targets].filter((target) => ids.has(target)).map(safeLabel));
+}
+
+// The first of several equal ids is the target, as in a browser. A link whose
+// target printed nothing, such as a footnote definition, keeps its text.
+function settleLinks(body: string, context: Context): string {
+  const seen = new Set<string>();
+  const unique = body.replace(/(?:\\phantomsection)?\\label\{([^}]*)\}/g, (command, label: string) => {
+    if (!context.linked.has(label)) return command;
+    if (seen.has(label)) return '';
+    seen.add(label);
+    return command;
+  });
+  for (const [label, node] of context.links) if (!seen.has(label)) missingTarget(node, context);
+  return unique.replace(/\\hyperref\[([^\]]*)\]/g, (command, label: string) => (seen.has(label) || !context.linked.has(label) ? command : ''));
+}
+
+function missingTarget(node: AstNode, context: Context): void {
+  diagnostic(context, node, 'link-target-missing', `Nothing printed carries the id "${fragment(node.href) ?? ''}", so the link is written as text.`, 'degraded');
+}
+
+/** Puts the label a link needs in front of a node that does not write one itself. */
+function anchored(node: AstNode, value: string, context: Context): string {
+  const id = nodeId(node);
+  if (!id || context.moving || !value || !context.linked.has(safeLabel(id)) || value.includes(`\\label{${safeLabel(id)}}`)) return value;
+  return `\\phantomsection\\label{${safeLabel(id)}}${value}`;
+}
+
+/** Renders inlines of a heading, caption or term, and the labels of the linked ids in them. */
+function movingInlines(nodes: AstNode[], context: Context, render: (nodes: AstNode[]) => string = (items) => renderChildren(items, context)): { text: string; labels: string } {
+  const outer = context.moving; context.moving = true;
+  try {
+    const labels = new Set<string>();
+    if (!outer) walk(nodes, (node) => { const id = nodeId(node); if (id && context.linked.has(safeLabel(id))) labels.add(`\\label{${safeLabel(id)}}`); });
+    return { text: render(nodes), labels: [...labels].join('') };
+  } finally { if (outer === undefined) delete context.moving; else context.moving = outer; }
 }
 
 function validatePreset(context: Context, document: AstNode): void {
@@ -132,11 +187,6 @@ function classes(node: AstNode): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 }
 
-function nodeId(node: AstNode): string | undefined {
-  const id = (node.attrs as { id?: unknown } | undefined)?.id ?? node.generatedId;
-  return typeof id === 'string' && id ? id : undefined;
-}
-
 /** A caption node's inline content: its blocks are paragraphs in practice, joined as one line. */
 function captionInlines(value: unknown): AstNode[] | undefined {
   if (!value || typeof value !== 'object') return undefined;
@@ -171,7 +221,7 @@ function renderChildren(nodes: AstNode[], context: Context, blocks = false): str
     context.path.push(`${node.type}[${index}]`);
     const value = blocks || BLOCK_TYPES.has(node.type) ? renderBlock(node, context) : renderInline(node, context);
     context.path.pop();
-    return value;
+    return anchored(node, value, context);
   }).filter(Boolean);
   return blocks ? `${rendered.join('\n\n')}\n` : rendered.join('');
 }
@@ -186,20 +236,20 @@ function renderBlock(node: AstNode, context: Context): string {
     case 'heading': return heading(node, context);
     case 'paragraph': case 'cell_paragraph': return renderChildren(node.children ?? [], context);
     case 'section': case 'include': return renderChildren(node.children ?? [], context, true);
-    case 'block_quote': return environment('quote', renderChildren(node.children ?? [], context, true));
+    case 'block_quote': return nested('quote', node, context, () => openedByHeading(node, renderChildren(node.children ?? [], context, true).trim()));
     case 'list': return list(node, context);
     case 'definition_list': return definitionList(node, context);
     case 'code_block': return codeBlock(node, context);
     case 'table': return table(node, context);
     case 'image': return `\\begin{center}${imageCommand(node, context)}\\end{center}`;
-    case 'list_item': return `\\item ${renderChildren(node.children ?? [], context, true).trim()}`;
+    case 'list_item': return `\\item ${listContent(node, context)}`;
     case 'definition_term': return renderChildren(node.children ?? [], context);
     case 'definition_description': return renderChildren(node.children ?? [], context, true);
     case 'table_row': case 'table_cell': return renderChildren(node.children ?? [], context);
     case 'figure_group': return figureGroup(node, context);
     case 'admonition': return admonition(node, context);
     case 'div': return div(node, context);
-    case 'line_block': return environment('verse', (node.children ?? []).filter((line) => line.type === 'line').map((line) => renderLine(line, context) || '\\leavevmode').join('\\\\{}\n'));
+    case 'line_block': return nested('verse', node, context, () => (node.children ?? []).filter((line) => line.type === 'line').map((line) => renderLine(line, context) || '\\leavevmode').join('\\\\{}\n'));
     case 'raw_block': return raw(node, context, true);
     case 'thematic_break': return classes(node).includes('page-break') ? '\\clearpage' : '\\par\\noindent\\rule{\\linewidth}{0.4pt}\\par';
     case 'comment': diagnostic(context, node, 'comment-dropped', 'Comments are not printed.', 'dropped'); return '';
@@ -222,14 +272,17 @@ function renderInline(node: AstNode, context: Context): string {
     case 'strong': return command('textbf', content());
     case 'underline': return command('uline', content());
     case 'strike': case 'delete': return command('sout', content());
-    case 'highlight': return command('hl', content());
+    case 'highlight': {
+      const inner = movingInlines(node.children ?? [], context, (items) => highlightable(items, context));
+      return `${inner.labels ? `\\phantomsection${inner.labels}` : ''}${command('hl', inner.text)}`;
+    }
     case 'insert': return command('uline', content());
     case 'subscript': return `\\textsubscript{${content()}}`;
     case 'superscript': return `\\textsuperscript{${content()}}`;
     case 'code': case 'literal_inline': return `\\texttt{${escapeLatex(String(node.value ?? plain(node)))}}`;
     case 'math': return math(node, context);
     case 'cell_paragraph': return content();
-    case 'link': return `\\href{${escapeUrl(String(node.href ?? ''))}}{${content()}}`;
+    case 'link': return link(node, context);
     case 'autolink': return `\\url{${escapeUrl(String(node.href ?? node.value ?? ''))}}`;
     case 'image': return inlineImage(node, context);
     case 'footnote_ref': return footnoteReference(node, context);
@@ -271,6 +324,31 @@ function renderInline(node: AstNode, context: Context): string {
   }
 }
 
+// soul reads \hl's argument letter by letter and breaks a link apart, unless a box holds it.
+function highlightable(nodes: AstNode[], context: Context): string {
+  const holdsLink = (item: AstNode): boolean => item.type === 'link' || item.type === 'autolink' || (item.children ?? []).some(holdsLink);
+  return nodes.map((child) => { const value = renderChildren([child], context); return holdsLink(child) ? `\\mbox{${value}}` : value; }).join('');
+}
+
+function link(node: AstNode, context: Context): string {
+  const content = renderChildren(node.children ?? [], context);
+  // A reference link without a definition prints as its source, as in HTML.
+  if (typeof node.href !== 'string' && node.refForm !== undefined) {
+    diagnostic(context, node, 'link-unresolved', `No link definition carries the name "${String(node.key ?? '')}", so the link is written as text.`, 'degraded');
+    const tail = node.refForm === 'full' ? `[${String(node.key ?? '')}]` : node.refForm === 'collapsed' ? '[]' : '';
+    return `${escapeLatex('[')}${content}${escapeLatex(`]${tail}`)}`;
+  }
+  const target = fragment(node.href);
+  if (target === undefined) return `\\href{${escapeUrl(String(node.href ?? ''))}}{${content}}`;
+  const label = safeLabel(target);
+  if (context.linked.has(label)) {
+    if (!context.links.has(label)) context.links.set(label, node);
+    return `\\hyperref[${label}]{${content}}`;
+  }
+  missingTarget(node, context);
+  return content;
+}
+
 // No `href` means the name resolved to nothing. Names compare case exactly,
 // so a reference whose case differs from its target lands here, and `\cref`
 // to a label never written compiles to `??` with only a LaTeX warning; it is
@@ -282,7 +360,7 @@ function xref(node: AstNode, context: Context): string {
   if (namespace === 'citation') return citation(node, context);
   if (!String(node.href ?? '')) {
     diagnostic(context, node, 'crossref-unresolved',
-      `No target carries the id "${key}", so the reference is written as text. Names compare case exactly.`,
+      `No single target carries the id "${key}", so the reference is written as text. Names compare case exactly.`,
       'degraded');
     return escapeLatex(`</#${key}>`);
   }
@@ -316,8 +394,10 @@ function inlineExtension(node: AstNode, context: Context): string {
 // A line keeps its leading spaces as text (C2-A line_block); each prints as a
 // non-breaking space so the indentation survives TeX's space collapsing.
 function renderLine(line: AstNode, context: Context): string {
-  const [first, ...rest] = line.children ?? [];
-  if (first?.type !== 'text') return renderChildren(line.children ?? [], context);
+  // A backslash at the end of a line is the break the line already has.
+  const children = line.children ?? [];
+  const [first, ...rest] = children.at(-1)?.type === 'hard_break' ? children.slice(0, -1) : children;
+  if (first?.type !== 'text') return renderChildren(first ? [first, ...rest] : [], context);
   const value = String(first.value ?? '');
   const indent = value.length - value.trimStart().length;
   return '~'.repeat(indent) + renderChildren([{ ...first, value: value.slice(indent) }, ...rest], context);
@@ -342,34 +422,70 @@ function heading(node: AstNode, context: Context): string {
   const star = context.options.numberedHeadings ? '' : '*';
   const id = nodeId(node);
   const label = id ? `\\label{${safeLabel(id)}}` : '';
-  return `\\${name}${star}{${renderChildren(node.children ?? [], context)}}${label}`;
+  const inner = movingInlines(node.children ?? [], context);
+  return `\\${name}${star}{${inner.text}}${label}${inner.labels}`;
+}
+
+// LaTeX stops with "Too deeply nested" past six nested lists, or four of one
+// kind, and its quotes, verses and descriptions are lists too. A deeper one
+// prints its content without further indentation.
+function nested(name: 'quote' | 'verse' | 'description' | 'itemize' | 'enumerate', node: AstNode, context: Context, body: (flat: boolean) => string): string {
+  const kind = name === 'itemize' || name === 'enumerate' ? name : undefined;
+  if (context.depth.list >= 6 || (kind && context.depth[kind] >= 4)) {
+    diagnostic(context, node, 'nesting-flattened', 'LaTeX cannot nest blocks this deep, so the block prints without further indentation.', 'normalized');
+    return body(true).trim();
+  }
+  context.depth.list += 1; if (kind) context.depth[kind] += 1;
+  try {
+    return environment(name, body(false));
+  } finally { context.depth.list -= 1; if (kind) context.depth[kind] -= 1; }
 }
 
 function list(node: AstNode, context: Context): string {
   const listMarker = (node.marker as { kind?: string; start?: number } | undefined) ?? {};
   const ordered = listMarker.kind === 'ordered';
-  const name = ordered ? 'enumerate' : 'itemize';
-  const start = ordered && typeof listMarker.start === 'number' && listMarker.start !== 1 ? `\n\\setcounter{enumi}{${listMarker.start - 1}}` : '';
-  const items = (node.children ?? []).map((item) => {
-    const task = item.task as { mark?: string } | undefined;
-    const marker = task ? (task.mark && task.mark.trim() ? '$\\boxtimes$ ' : '$\\square$ ') : '';
-    return `\\item ${marker}${renderChildren(item.children ?? [], context, true).trim()}`;
-  }).join('\n');
-  return `\\begin{${name}}${start}\n${items}\n\\end{${name}}`;
+  const first = ordered && typeof listMarker.start === 'number' ? listMarker.start : 1;
+  return nested(ordered ? 'enumerate' : 'itemize', node, context, (flat) => {
+    const counter = ['enumi', 'enumii', 'enumiii', 'enumiv'][context.depth.enumerate - 1];
+    const start = !flat && first !== 1 ? `\\setcounter{${counter}}{${first - 1}}\n` : '';
+    return start + (node.children ?? []).map((item, index) => {
+      const task = item.task as { mark?: string } | undefined;
+      const marker = task ? (task.mark && task.mark.trim() ? '$\\boxtimes$ ' : '$\\square$ ') : '';
+      const content = `${marker}${listContent(item, context)}`;
+      return flat ? `\\par ${ordered ? `${first + index}. ` : '$\\bullet$ '}${content}` : `\\item ${content}`;
+    }).join('\n');
+  });
+}
+
+function listContent(node: AstNode, context: Context): string {
+  return anchored(node, openedByHeading(node, renderChildren(node.children ?? [], context, true).trim()), context);
+}
+
+// A heading drops the bullet of the item it opens, and leaves a quote "without
+// an \item". An empty line of no height in front of it avoids both.
+function openedByHeading(node: AstNode, value: string): string {
+  return node.children?.[0]?.type === 'heading' ? `\\leavevmode\\par\\nobreak\\kern-\\baselineskip\n${value}` : value;
 }
 
 function definitionList(node: AstNode, context: Context): string {
   const children = (node.children ?? []).filter((item) => item.type !== 'comment');
-  let value = '\\begin{description}\n';
-  let terms: AstNode[] = [];
-  for (const item of children) {
-    if (item.type === 'definition_term') { terms.push(item); continue; }
-    const label = terms.map((term) => renderChildren(term.children ?? [], context)).join('; ');
-    value += `\\item[${label}] ${renderChildren(item.children ?? [], context, true).trim()}\n`;
-    terms = [];
-  }
-  for (const term of terms) value += `\\item[${renderChildren(term.children ?? [], context)}]\n`;
-  return `${value}\\end{description}`;
+  return nested('description', node, context, (flat) => {
+    const lines: string[] = [];
+    let terms: AstNode[] = [];
+    const flush = (content = '') => {
+      const inner = terms.map((term) => movingInlines([term], context, () => renderChildren(term.children ?? [], context)));
+      const label = inner.map((term) => term.text).join('; ');
+      const labels = inner.map((term) => term.labels).join('');
+      lines.push(`${flat ? `\\par \\textbf{${label}}` : `\\item[${label}]`}${labels ? `\\phantomsection${labels}` : ''} ${content}`.trimEnd());
+      terms = [];
+    };
+    for (const item of children) {
+      if (item.type === 'definition_term') terms.push(item);
+      else flush(listContent(item, context));
+    }
+    for (const term of terms.splice(0)) { terms = [term]; flush(); }
+    return lines.join('\n');
+  });
 }
 
 function codeBlock(node: AstNode, context: Context): string {
@@ -464,8 +580,9 @@ function caption(nodes: AstNode[], context: Context): string {
 // so a caption that has one gets a short text without it.
 function captionCommand(value: unknown, context: Context): string {
   const nodes = captionInlines(value) ?? [];
+  const inner = movingInlines(nodes, context, (items) => caption(items, context));
   const short = shortCaption(value) ?? (nodes.some(hasFootnote) ? withoutFootnotes(nodes) : undefined);
-  return `\\caption${short ? `[{${caption(short, context)}}]` : ''}{${caption(nodes, context)}}`;
+  return `\\caption${short ? `[{${movingInlines(short, context, (items) => caption(items, context)).text}}]` : ''}{${inner.text}}${inner.labels}`;
 }
 
 function isFootnote(node: AstNode): boolean { return node.type === 'inline_footnote' || node.type === 'footnote_ref'; }
@@ -517,6 +634,7 @@ function table(node: AstNode, context: Context): string {
       if (span.covered === 'column') continue;
       const { colspan, rowspan } = span;
       let rendered = (cell.children ?? []).map((block) => block.type === 'cell_paragraph' || block.type === 'paragraph' ? renderChildren(block.children ?? [], context) : renderBlock(block, context)).join(' ');
+      rendered = anchored(cell, rendered, context);
       if (rowspan > 1) rendered = `\\multirow{${rowspan}}{*}{${rendered}}`;
       const align = alignmentName(cell.align) ?? alignmentNames[column];
       if (colspan > 1) rendered = `\\multicolumn{${colspan}}{${columnSpec(align, undefined)}}{${rendered}}`;
@@ -534,7 +652,7 @@ function table(node: AstNode, context: Context): string {
   const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
   const label = id ? `\\label{${safeLabel(id)}}` : '';
   const captionText = node.caption ? `${captionCommand(node.caption, context)}${label} \\\\\n` : '';
-  const repeatedHead = headRows > 0 ? `\\toprule\n${lines.slice(0, headRows).join('\n')}\n\\endfirsthead\n\\toprule\n${lines.slice(0, headRows).join('\n')}\n\\endhead\n${lines.slice(headRows).join('\n')}` : `\\toprule\n${lines.join('\n')}`;
+  const repeatedHead = headRows > 0 ? `\\toprule\n${lines.slice(0, headRows).join('\n')}\n\\endfirsthead\n\\toprule\n${lines.slice(0, headRows).join('\n').replace(/\\phantomsection\\label\{[^}]*\}/g, '')}\n\\endhead\n${lines.slice(headRows).join('\n')}` : `\\toprule\n${lines.join('\n')}`;
   const tableNote = attr(node, 'note');
   const note = tableNote !== undefined ? `\n\\multicolumn{${columns}}{l}{\\footnotesize ${escapeLatex(tableNote)}} \\\\` : '';
   const renderedTable = `\\begin{longtable}{${columnSpecs.join('')}}\n${captionText}${repeatedHead}${note}\n\\bottomrule\n\\end{longtable}`;
@@ -611,11 +729,11 @@ function figureGroup(node: AstNode, context: Context): string {
 function figureTarget(node: AstNode, context: Context): string {
   const body = figureBody(node, context);
   const captionNodes = captionInlines(node.caption);
-  if (!captionNodes) return body;
+  if (!captionNodes) return anchored(node, body, context);
   // The command numbers the panel itself, so a caption that brings its own
   // "(a)" takes the form without a number.
-  const text = caption(captionNodes, context);
-  const captionText = `\n\\subcaption${/^\([A-Za-z0-9]{1,3}\)/.test(text) ? '*' : ''}{${text}}${figureLabel(node)}`;
+  const { text, labels } = movingInlines(captionNodes, context, (items) => caption(items, context));
+  const captionText = `\n\\subcaption${/^\([A-Za-z0-9]{1,3}\)/.test(text) ? '*' : ''}{${text}}${labels}${figureLabel(node)}`;
   return `${body}${captionText}`;
 }
 

@@ -25,6 +25,13 @@ Notable changes to `@markup-carve/carve-latex`.
 - `--render-diagrams` renders fences again. It read field names from the 0.1 tree and left every diagram as source. PlantUML runs with its `SANDBOX` security profile unless `PLANTUML_SECURITY_PROFILE` is set (#63).
 - Invalid YAML frontmatter is reported as `frontmatter-invalid` (#63).
 - `--project` names the manifest when another file is on the command line too, and a chapter name may start with two dots (#63).
+- In a project, a reference to a heading in another chapter resolves. Chapters that use the same id get a label each, and a reference points at its own chapter's. From a chapter without the id, a reference to one that several chapters use is reported and stays text (#64).
+- In a project, two chapters that use the same footnote or snippet name print their own text. Both printed the last chapter's footnote (#64).
+- `[text](#id)` jumps to the block, caption, cell or span with that id. The link had no target in the PDF. A link to an id the document does not have is reported as `link-target-missing` and prints its text (#64).
+- A reference link without a definition prints as its source, `[a][]`, and is reported as `link-unresolved`. It was an empty link (#64).
+- Quotes and lists nested deeper than LaTeX allows print without further indentation and are reported as `nesting-flattened`. They stopped the build (#64).
+- A nested ordered list keeps its start number (#64).
+- A quote that starts with a heading, a link inside a highlight and a verse line that ends in a backslash no longer give TeX errors (#64).
 - Unresolved footnote references, control characters and a line break without text before it no longer give TeX errors (#63).
 
 ## [0.2.1] - 2026-12-12

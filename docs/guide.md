@@ -98,6 +98,7 @@ Definitions go in a `bibliography` or `references` directive as a description li
 
 - section, chapter and heading numbering
 - labels and cross-references through `cleveref`
+- links to ids in the same document, `[text](#id)`, as jumps inside the PDF
 - inline and numbered display mathematics with AMS packages
 - theorem, lemma, proposition, corollary, definition, proof and remark environments (`::: theorem` and the other names are divs in 0.2; the eight notice kinds are admonitions)
 - typed BibLaTeX/Biber records, CSL JSON import, and explicit DOI lookup
@@ -127,6 +128,8 @@ publish:
   documentClass: book
   tableOfContents: true
 ```
+
+A reference such as `</#Setup>` or `[text](#Setup)` finds its target in any chapter. When several chapters use the same id, each gets its own label (`Intro-1`, `Intro-2`, by chapter number), a reference points at the one in its own chapter, and from any other chapter it is reported and stays text. The same holds for footnote and snippet names.
 
 Chapters may pull in other files with `{{ path }}`. A project expands them under a containment root that defaults to the project root, resolving a nested path against the file that wrote it. `includeRoot` narrows that root and must be an absolute path: a relative one would be resolved against whatever directory the build ran in, so it is refused rather than guessed. `includes: false` in the manifest, or `--no-includes` on the command line, leaves the directives literal. A target outside the root, a missing one and a cycle each leave the directive as written and report a warning on stderr, under the engine's codes `include-outside-root`, `include-not-found` and `include-cycle`. The warning names the file the directive is written in, and a warning from a nested include adds the top-level directive that reached it (`(included from one.crv:3:1)`); `readProject()` returns that chain as `includedBy`.
 

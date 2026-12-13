@@ -5,6 +5,7 @@ import { parse as parseYaml } from 'yaml';
 import { encodeTree, includeDependencies, parseWithDiagnostics, type Diagnostic } from '@markup-carve/carve';
 import { fileSystemResolver } from '@markup-carve/carve/node';
 import { carveExtensions } from './citations.js';
+import { joinChapters } from './chapters.js';
 import { compileAst } from './compile.js';
 import type { AstNode, CompileOptions, IncludeDiagnostic, ProjectManifest, ProjectOptions, PublishOptions } from './types.js';
 
@@ -107,7 +108,7 @@ export function readProject(path: string, options: ProjectOptions = {}): Project
   const includeWarnings: IncludeDiagnostic[] = [];
   const includeDependencies: string[] = [];
   const extensions = carveExtensions({ ...(manifest.publish ?? {}), assetRoot: root });
-  const children = chapterPaths.flatMap((chapter) => {
+  const children = joinChapters(chapterPaths.map((chapter) => {
     const source = readFileSync(chapter, 'utf8');
     const toAbsolute = (file: string | undefined) => (file === undefined || containment === undefined ? undefined : resolve(containment, file));
     const readSource = (file: string | undefined) => {
@@ -127,7 +128,7 @@ export function readProject(path: string, options: ProjectOptions = {}): Project
       }
     }
     return flattenIncludes(document.children ?? [], readSource, toAbsolute);
-  });
+  }));
   return { document: { type: 'document', astVersion: '3.0', children }, manifest, publish: { ...(manifest.publish ?? {}), assetRoot: root, assetRoots: manifest.publish?.assetRoots ?? [...new Set([root, ...(containment === undefined ? [] : [containment])])] }, includeWarnings, includeDependencies };
 }
 
