@@ -1,10 +1,13 @@
 const TEXT_ESCAPES: Record<string, string> = {
   '\\': '\\textbackslash{}', '{': '\\{', '}': '\\}', '$': '\\$', '&': '\\&',
+  // Braced, because TeX would read a bracket after \item or \\, or inside an
+  // optional argument, as that argument's delimiter.
+  '[': '{[}', ']': '{]}',
   '#': '\\#', '%': '\\%', '_': '\\_', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}',
 };
 
 export function escapeLatex(value: string): string {
-  return value.replace(/[\\{}$&#%_^~]/g, (character) => TEXT_ESCAPES[character] ?? character);
+  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').replace(/[\\{}$&#%_^~[\]]/g, (character) => TEXT_ESCAPES[character] ?? character);
 }
 
 export function escapeUrl(value: string): string {
@@ -20,9 +23,14 @@ export function texPath(value: string): string {
   return value.replaceAll('\\', '/').replace(/[{}%#^$"\u0000-\u001f\u007f]/g, '');
 }
 
-/** A BibLaTeX field value. Biber copies it into a file TeX reads, where `^^5c` is a backslash. */
+/** A BibLaTeX text field. Braces and backslashes are dropped, since a field must stay balanced. */
 export function bibField(value: string): string {
-  return value.replace(/[{}\\%#]/g, '').replace(/\^{2,}/g, '^').replace(/\s+/g, ' ').trim();
+  return escapeLatex(value.replace(/[{}\\]/g, '').replace(/\s+/g, ' ').trim());
+}
+
+/** A BibLaTeX url or doi field, which is read verbatim apart from the braces that delimit it. */
+export function bibVerbatim(value: string): string {
+  return value.replace(/[{}\\\s\u0000-\u001f]/g, '').replaceAll('^', '%5E');
 }
 
 export function encodeLiteralBlock(value: string): string {
@@ -35,7 +43,7 @@ export function encodeLiteralBlock(value: string): string {
 }
 
 export function safeLabel(value: string): string {
-  const label = value.normalize('NFKD').replace(/[^A-Za-z0-9:._-]+/g, '-').replace(/^-+|-+$/g, '');
+  const label = value.replace(/[^\p{L}\p{M}\p{N}:._-]+/gu, '-').replace(/^-+|-+$/g, '');
   return label || 'untitled';
 }
 

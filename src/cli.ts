@@ -18,7 +18,7 @@ for (let index = 0; index < argv.length; index += 1) {
   if (arg === '-' || !arg.startsWith('-')) { input = arg; break; }
 }
 const projectArgument = argv.indexOf('--project');
-if (!input && projectArgument >= 0) input = argv[projectArgument + 1];
+if (projectArgument >= 0) input = argv[projectArgument + 1];
 if (!input) usage(2);
 const flag = (...names: string[]): string | undefined => {
   const index = argv.findIndex((arg) => names.includes(arg));

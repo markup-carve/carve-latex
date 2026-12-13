@@ -23,6 +23,13 @@ test('an image outside the asset root is dropped and reported', () => {
   for (const src of [join(outside, 's.png'), '../doc-other/s.png', 'link.png', 'link', 'dir/s.png', 'dir/missing.png']) assert.ok(refused(image(src)), src);
 });
 
+test('a file without an extension does not hide the one graphicx would pick', () => {
+  writeFileSync(join(doc, 'plot'), ''); symlinkSync(join(outside, 's.png'), join(doc, 'plot.pdf'));
+  assert.ok(refused(image('plot')));
+  symlinkSync(join(outside, 's.png'), join(doc, 'ok.png.pdf'));
+  assert.match(image('ok.png').value, /includegraphics/);
+});
+
 test('a path that becomes a traversal once TeX reads it is refused', () => {
   for (const dots of ['."".', '"."."', '.{}.', '.$.', '.\u0000.', '.%.', '.^.']) assert.ok(refused(image(`${dots}/doc-other/s.png`)), dots);
   // TeX decodes ^^2e to a dot and expands an unset variable to nothing.
@@ -68,7 +75,7 @@ test('document text cannot smuggle TeX in through caret notation', () => {
   const payload = 'x^^7d^^7d^^5cinput^^7b/etc/passwd^^7d';
   const result = renderCarve(`---yaml\nbibliography: ["${payload}.bib"]\n---\n\n[a](https://x.test/${payload}) ![b](${payload}.png) :cite[k]\n\n::: bibliography\n:: k\n: Note ${payload}\n:::\n`);
   assert.match(result.value, /href\{https:\/\/x\.test\/x\\%5E\\%5E7d/);
-  assert.match(result.value, /note = \{Note x\^7d/);
+  assert.match(result.value, /note = \{Note x\\textasciicircum\{\}\\textasciicircum\{\}7d/);
   assert.doesNotMatch(result.value, /\^\^/);
   assert.doesNotMatch(cslToBiblatex({ id: 'k', title: payload, publisher: 'a^{^}b' }), /\^\^/);
 });

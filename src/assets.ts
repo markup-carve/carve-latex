@@ -8,7 +8,7 @@ export function prepareDiagrams(document: AstNode, directory: string): AstNode {
   const copy = structuredClone(document); const assets = join(directory, 'assets'); mkdirSync(assets, { recursive: true });
   visit(copy, (node) => {
     if (node.type !== 'code_block') return;
-    const lang = String(node.lang ?? '').toLowerCase(); const content = String(node.content ?? node.value ?? '');
+    const lang = String(node.syntax ?? '').toLowerCase(); const content = String(node.value ?? '');
     const id = createHash('sha256').update(`${lang}\0${content}`).digest('hex').slice(0, 16);
     const input = join(assets, `${id}.${lang === 'mermaid' ? 'mmd' : lang === 'plantuml' ? 'puml' : lang.startsWith('vega') ? 'json' : 'dot'}`); const output = join(assets, `${id}.pdf`);
     let command: [string, string[]] | undefined;
@@ -27,7 +27,9 @@ export function prepareDiagrams(document: AstNode, directory: string): AstNode {
     }
     if (!command) return;
     writeFileSync(input, content);
-    const run = spawnSync(command[0], command[1], { encoding: 'utf8', timeout: 60_000 });
+    // PlantUML would otherwise let a document include local files and URLs.
+    const env = { PLANTUML_SECURITY_PROFILE: 'SANDBOX', ...process.env };
+    const run = spawnSync(command[0], command[1], { encoding: 'utf8', timeout: 60_000, env });
     if (run.status === 0) Object.assign(node, { type: 'image', src: output, alt: `${lang} diagram`, attrs: { ...(node.attrs ?? {}), generated: true } });
   });
   return copy;

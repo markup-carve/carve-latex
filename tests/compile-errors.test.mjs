@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import test from 'node:test';
+import { cslToBiblatex, prepareDiagrams, readProject, renderAst, renderCarve } from '../dist/index.js';
+
+const tex = (source, options = {}) => renderCarve(source, { standalone: false, ...options });
+const codes = (result) => result.report.diagnostics.map((item) => item.code);
+
+test('a captioned figure group is one figure with one caption and its labels', () => {
+  const { value } = tex('{#both}\n::: figure\n{#one}\n![a](a.png)\n^ First\n\n![b](b.png)\n:::\n^ Both\n');
+  assert.equal(value.match(/begin\{figure\}/g).length, 1);
+  assert.equal(value.match(/\\caption\{Both\}/g).length, 1);
+  assert.match(value, /\\subcaption\{First\}\n\\label\{one\}/); assert.match(value, /\\label\{both\}/);
+});
+
+test('a panel caption with its own letter is not numbered again', () => {
+  assert.match(tex('::: figure\n![a](a.png)\n^ (a) First\n:::\n^ Both\n').value, /\\subcaption\*\{\(a\) First\}/);
+});
+
+test('a captioned table carries its label', () => {
+  assert.match(tex('{#results}\n|= A |\n| 1 |\n^ Numbers\n\nSee </#results>.\n').value, /\\caption\{Numbers\}\\label\{results\}/);
+});
+
+test('a footnote that refers to itself ends and is reported', () => {
+  const result = tex('See [^a].\n\n[^a]: Back to [^a].\n');
+  assert.equal(result.value.match(/\\footnote\{/g).length, 1);
+  assert.ok(codes(result).includes('footnote-recursive'));
+});
+
+test('a footnote in a caption stays out of the list of figures', () => {
+  assert.match(tex('![a](a.png)\n^ Title^[note]\n').value, /\\caption\[\{Title\}\]\{Title\\footnote\{note\}\}/);
+});
+
+test('an unresolved footnote reference is escaped', () => {
+  assert.doesNotMatch(tex('a[^missing]\n').value, /\[\^/);
+});
+
+test('brackets and stars cannot be read as TeX arguments', () => {
+  assert.match(tex('- \\[b] c\n').value, /\\item \{\[\}b\{\]\} c/);
+  assert.match(tex(':: A]B\n: Meaning\n').value, /\\item\[A\{\]\}B\]/);
+  assert.match(tex('a\\\n* b\n').value, /\\\\\{\}\* b/);
+  assert.match(tex('|= A |\n| \\* x |\n').value, /\n\{\}\* x/);
+});
+
+test('a citation prefix is the prenote', () => {
+  assert.match(tex(':cite[k]{prefix="see a]b"}\n').value, /\\autocite\[see a\{\]\}b\]\[\]\{k\}/);
+});
+
+test('bibliography fields are escaped and keep their key', () => {
+  assert.match(cslToBiblatex({ id: 'k', title: 'A & B_c', URL: 'https://x.test/a%20b_c' }), /title = \{A \\& B\\_c\},\n {2}url = \{https:\/\/x\.test\/a%20b_c\}/);
+  const { value } = renderCarve(':cite[a b]\n\n::: bibliography\n:: a b\n: Authored A^B entry.\n:::\n');
+  assert.match(value, /title = \{Authored A\\textasciicircum\{\}B entry/);
+  assert.match(value, /@misc\{a-b,[^@]*Authored A/);
+});
+
+test('ids that differ only in an accent keep separate labels', () => {
+  const { value } = tex('# café\n\n# cafe\n');
+  assert.match(value, /\\label\{café\}/); assert.match(value, /\\label\{cafe\}/);
+});
+
+test('control characters do not reach TeX', () => {
+  assert.equal(tex('a\u0001b\n').value.trim(), 'ab');
+});
+
+test('invalid frontmatter is reported', () => {
+  assert.ok(codes(tex('---yaml\ntitle: [\n---\n\nText\n')).includes('frontmatter-invalid'));
+});
+
+test('a Graphviz fence is drawn when dot is installed', { skip: spawnSync('dot', ['-V']).status !== 0 }, () => {
+  const tree = { type: 'document', children: [{ type: 'code_block', syntax: 'dot', value: 'digraph { a -> b }' }] };
+  assert.equal(prepareDiagrams(tree, mkdtempSync(join(tmpdir(), 'carve-latex-dot-'))).children[0].type, 'image');
+});
+
+test('--project names the manifest whatever else is on the command line', () => {
+  const root = mkdtempSync(join(tmpdir(), 'carve-latex-project-')); const manifest = join(root, 'book.yml');
+  writeFileSync(join(root, '..one.crv'), 'Chapter.\n'); writeFileSync(manifest, 'version: 1\nchapters: ["..one.crv"]\n');
+  assert.equal(readProject(manifest).document.children.length, 1);
+  const run = spawnSync(process.execPath, ['dist/cli.js', join(root, '..one.crv'), '--project', manifest, '--fragment'], { encoding: 'utf8' });
+  assert.equal(run.stdout, 'Chapter.\n');
+});
+
+test('a hard break in a table cell does not end the row', () => {
+  const line = { type: 'paragraph', children: [{ type: 'text', value: 'a' }, { type: 'hard_break' }, { type: 'text', value: 'b' }] };
+  const tree = { type: 'document', children: [{ type: 'table', children: [{ type: 'table_body', children: [{ type: 'table_row', children: [{ type: 'table_cell', children: [line] }] }] }] }, line] };
+  const { value } = renderAst(tree, { standalone: false });
+  assert.match(value, /a\\newline b/); assert.match(value, /a\\leavevmode\\\\\{\}b/);
+});

@@ -1,5 +1,5 @@
-import { realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { PublishOptions } from './types.js';
 
 /** The directories local images may load from: `assetRoots`, or the base directory alone. */
@@ -20,7 +20,9 @@ export function insideAssetRoots(path: string, options: PublishOptions): boolean
   if (/^[~$]/.test(path)) return false;
   const target = resolve(options.assetRoot ?? process.cwd(), path);
   const roots = assetRoots(options).map(realPath);
-  return EXTENSIONS.every((extension) => {
+  // graphicx opens an existing file with a known extension as it is.
+  const exact = EXTENSIONS.includes(extname(target)) && extname(target) !== '' && existsSync(target);
+  return (exact ? [''] : EXTENSIONS).every((extension) => {
     const file = realPath(target + extension);
     return roots.some((root) => {
       const local = relative(root, file);

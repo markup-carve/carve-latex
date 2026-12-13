@@ -91,7 +91,7 @@ test('reports PDF log quality and leaves unsupported diagram source intact', () 
 test('a line block keeps its indentation as non-breaking spaces', () => {
   const result = renderCarve('::: |\nflush\n   indented\n:::\n', { standalone: false });
   // 0.2 gives each line its own node (C2-A line_block), so a source line break follows the `\\`.
-  assert.match(result.value, /flush\\\\\n?~~~indented/);
+  assert.match(result.value, /flush\\\\(?:\{\})?\n?~~~indented/);
   assert.deepEqual(result.report.diagnostics, []);
 });
 
@@ -234,7 +234,7 @@ test('an admonition renders the title the engine parsed', () => {
 
 test('a title containing a bracket stays inside the optional argument', () => {
   const result = renderCarve('::: tip "With a ] bracket"\nbody\n:::\n', { standalone: false });
-  assert.match(result.value, /\\begin\{carvetip\}\[\{With a \] bracket\}\]/);
+  assert.match(result.value, /\\begin\{carvetip\}\[\{With a \{\]\} bracket\}\]/);
 });
 
 test('each notice kind gets its own environment', () => {
