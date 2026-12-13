@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { encodeTree, includeDependencies, parseWithDiagnostics, type Diagnostic } from '@markup-carve/carve';
 import { fileSystemResolver } from '@markup-carve/carve/node';
@@ -94,7 +94,7 @@ export function readProject(path: string, options: ProjectOptions = {}): Project
   if (manifest?.version !== 1 || !Array.isArray(manifest.chapters) || !manifest.chapters.every((item) => typeof item === 'string')) throw new Error('Project manifest requires version: 1 and a chapters string array.');
   const chapterPaths = manifest.chapters.map((chapter) => {
     const path = resolve(root, chapter); const local = relative(root, path);
-    if (local.startsWith('..') || isAbsolute(local)) throw new Error(`Chapter must stay inside the project root: ${chapter}`);
+    if (local === '..' || local.startsWith(`..${sep}`) || isAbsolute(local)) throw new Error(`Chapter must stay inside the project root: ${chapter}`);
     return path;
   });
   const containment = includeRoot(manifest, root, options);

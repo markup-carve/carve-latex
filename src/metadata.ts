@@ -1,13 +1,14 @@
 import { parse as parseYaml } from 'yaml';
 import type { AstNode, PublishOptions } from './types.js';
 
-export function readMetadata(document: AstNode): Record<string, unknown> {
+export function readMetadata(document: AstNode, invalid: (node: AstNode) => void = () => undefined): Record<string, unknown> {
   const frontmatter = document.children?.find((node) => node.type === 'frontmatter');
   if (!frontmatter || typeof (frontmatter.value ?? frontmatter.content) !== 'string') return {};
   try {
     const value = parseYaml(String(frontmatter.value ?? frontmatter.content));
     return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
   } catch {
+    invalid(frontmatter);
     return {};
   }
 }

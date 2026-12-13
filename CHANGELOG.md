@@ -4,15 +4,28 @@ Notable changes to `@markup-carve/carve-latex`.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-13
+
 ### Breaking
 
-- Local images load only from the document's directory, or from the project directory and `includeRoot` in a project. An absolute path, `../` or a symlink that leads elsewhere is dropped and reported as `image-outside-root`. `--asset-root A,B` adds directories, and the `assetRoots` option replaces the default; `[]` refuses every local image. Building an untrusted document before this change could copy any image or PDF the process can read into the output.
-- Library callers without an `assetRoot` are limited to the working directory. A caller that runs `prepareDiagrams()` and `renderAst()` itself must list the diagram directory in `assetRoots`; `compileAst()` does this already.
+- Local images load only from the document's directory, or from the project directory and `includeRoot` in a project. An absolute path, `../` or a symlink that leads elsewhere is dropped and reported as `image-outside-root`. `--asset-root A,B` adds directories, and the `assetRoots` option replaces the default; `[]` refuses every local image. Building an untrusted document before this change could copy any image or PDF the process can read into the output (#60).
+- Library callers without an `assetRoot` are limited to the working directory. A caller that runs `prepareDiagrams()` and `renderAst()` itself must list the diagram directory in `assetRoots`; `compileAst()` does this already (#60).
 
 ### Fixes
 
-- Document text can no longer inject TeX through caret notation. TeX reads `^^5c` as a backslash, and a link target, an image or bibliography path, or a bibliography entry carried it through unescaped, so compiling an untrusted document could read files and run Lua code. `^` is written as `%5E` in URLs, removed from paths, and a run of carets in a bibliography field becomes one. Compile untrusted documents only with this version or later.
-- Quotes, `$` and control characters are removed from image and bibliography paths, because TeX drops or expands them itself.
+- Document text can no longer inject TeX through caret notation. TeX reads `^^5c` as a backslash, and a link target, an image or bibliography path, or a bibliography entry carried it through unescaped, so compiling an untrusted document could read files and run Lua code. `^` is written as `%5E` in URLs, removed from paths and escaped in bibliography fields. Compile untrusted documents only with this version or later (#60).
+- Quotes, `$` and control characters are removed from image and bibliography paths, because TeX drops or expands them itself (#60).
+- A captioned figure group prints one figure with one caption. It printed two nested figures with the caption twice. The group and its panels now carry their labels, and panel captions no longer give a LaTeX error (#63).
+- A captioned table carries its label, so references to it resolve (#63).
+- Brackets are braced, so `[` at the start of a list item or after a line break is no longer read as a TeX argument, and `]` in a term, caption or citation prefix no longer ends one (#63).
+- A citation prefix without a locator prints before the citation, not after it (#63).
+- Bibliography fields keep `&`, `%`, `#`, `_` and `^`, which were dropped or broke the build, and URLs keep their percent escapes. A citation key with a space finds its entry (#63).
+- A footnote that refers to itself no longer overflows the stack, and one in a caption no longer breaks the build (#63).
+- Ids that differ only in an accent keep separate labels (#63).
+- `--render-diagrams` renders fences again. It read field names from the 0.1 tree and left every diagram as source. PlantUML runs with its `SANDBOX` security profile unless `PLANTUML_SECURITY_PROFILE` is set (#63).
+- Invalid YAML frontmatter is reported as `frontmatter-invalid` (#63).
+- `--project` names the manifest when another file is on the command line too, and a chapter name may start with two dots (#63).
+- Unresolved footnote references, control characters and a line break without text before it no longer give TeX errors (#63).
 
 ## [0.2.1] - 2026-12-12
 
