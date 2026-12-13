@@ -62,7 +62,9 @@ test('a link to nothing keeps its text', () => {
   const missing = render('[go](#gone) [a][] [b][c]\n');
   assert.equal(missing.value.trim(), 'go {[}a{]}{[}{]} {[}b{]}{[}c{]}');
   assert.deepEqual(codes(missing), ['link-target-missing', 'link-unresolved', 'link-unresolved']);
-  assert.doesNotMatch(render('[go](#t) x\n\n{#t}\n%%%\nhidden\n%%%\n').value, /hyperref/);
+  const unprinted = render('[go](#t) x\n\n{#t}\n[^n]: never used\n');
+  assert.equal(unprinted.value.trim(), '{go} x');
+  assert.deepEqual(codes(unprinted), ['link-target-missing']);
 });
 
 test('nesting stays within what LaTeX allows', () => {
@@ -90,4 +92,10 @@ test('a heading that opens a quote or an item follows an empty line', () => {
 
 test('a backslash at the end of a verse line adds no second break', () => {
   assert.equal(render('::: |\na\\\nb\\\n:::\n').value.trim(), '\\begin{verse}\na\\\\{}\nb\n\\end{verse}');
+});
+
+test('a link leads to the first of several equal ids', () => {
+  const result = render('[go](#t)\n\n{#t}\nOne.\n\n{#t}\nTwo.\n');
+  assert.ok(result.value.includes('\\phantomsection\\label{t}One.\n\nTwo.'), result.value);
+  assert.deepEqual(codes(result), []);
 });

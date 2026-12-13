@@ -23,6 +23,8 @@ type Context = {
   path: string[];
   /** Labels of the ids that links in the document point at. */
   linked: Set<string>;
+  /** The first link written to each of those labels. */
+  links: Map<string, AstNode>;
   /** Set inside a heading, caption or term, where the id of an inline cannot carry its own label. */
   moving?: boolean;
   depth: { list: number; itemize: number; enumerate: number };
@@ -46,9 +48,9 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const context: Context = { options, diagnostics: [], footnotes: collect(document, 'footnote', 'key'),
     citations: new Map(), citationDefinitions: citationDefinitions(document),
     abbreviations: collect(document, 'abbreviation_def', 'key'), openFootnotes: new Set(), path: [],
-    linked: linkedLabels(document), depth: { list: 0, itemize: 0, enumerate: 0 } };
+    linked: linkedLabels(document), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
-  const body = withoutDeadLinks(renderChildren(document.children ?? [], context, true), context.linked);
+  const body = settleLinks(renderChildren(document.children ?? [], context, true), context);
   prepareBibliography(context);
   prepareGlossary(context);
   validatePreset(context, document);
@@ -78,10 +80,22 @@ function linkedLabels(document: AstNode): Set<string> {
   return new Set([...targets].filter((target) => ids.has(target)).map(safeLabel));
 }
 
-// A link whose target printed nothing, such as a comment, keeps its text.
-function withoutDeadLinks(body: string, linked: Set<string>): string {
-  const labels = new Set([...body.matchAll(/\\label\{([^}]*)\}/g)].map((match) => match[1]));
-  return body.replace(/\\hyperref\[([^\]]*)\]/g, (command, label: string) => (labels.has(label) || !linked.has(label) ? command : ''));
+// The first of several equal ids is the target, as in a browser. A link whose
+// target printed nothing, such as a footnote definition, keeps its text.
+function settleLinks(body: string, context: Context): string {
+  const seen = new Set<string>();
+  const unique = body.replace(/(?:\\phantomsection)?\\label\{([^}]*)\}/g, (command, label: string) => {
+    if (!context.linked.has(label)) return command;
+    if (seen.has(label)) return '';
+    seen.add(label);
+    return command;
+  });
+  for (const [label, node] of context.links) if (!seen.has(label)) missingTarget(node, context);
+  return unique.replace(/\\hyperref\[([^\]]*)\]/g, (command, label: string) => (seen.has(label) || !context.linked.has(label) ? command : ''));
+}
+
+function missingTarget(node: AstNode, context: Context): void {
+  diagnostic(context, node, 'link-target-missing', `Nothing printed carries the id "${fragment(node.href) ?? ''}", so the link is written as text.`, 'degraded');
 }
 
 /** Puts the label a link needs in front of a node that does not write one itself. */
@@ -326,8 +340,12 @@ function link(node: AstNode, context: Context): string {
   }
   const target = fragment(node.href);
   if (target === undefined) return `\\href{${escapeUrl(String(node.href ?? ''))}}{${content}}`;
-  if (context.linked.has(safeLabel(target))) return `\\hyperref[${safeLabel(target)}]{${content}}`;
-  diagnostic(context, node, 'link-target-missing', `No single target carries the id "${target}", so the link is written as text.`, 'degraded');
+  const label = safeLabel(target);
+  if (context.linked.has(label)) {
+    if (!context.links.has(label)) context.links.set(label, node);
+    return `\\hyperref[${label}]{${content}}`;
+  }
+  missingTarget(node, context);
   return content;
 }
 
