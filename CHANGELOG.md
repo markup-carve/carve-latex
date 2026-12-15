@@ -4,6 +4,12 @@ Notable changes to `@markup-carve/carve-latex`.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-15
+
+### Improvements
+
+- LaTeX and PDF output is now built on Carve 0.2.2 (#65).
+
 ## [0.2.2] - 2026-12-13
 
 ### Breaking
