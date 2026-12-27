@@ -49,6 +49,13 @@ test('an include keeps its link target, and its definitions get no figure panel'
   const link = run([join(root, 'link.crv'), '--strict']);
   assert.equal(link.status, 0, link.stderr);
   assert.match(link.stdout, /\\hyperref\[t\]\{go\}/);
+  const named = files({ 'main.crv': '[go](#t) :cite[k]\n\n> {#t}\n> {{ head.crv }}\n\n::: bibliography\n{#r}\n{{ refs.crv }}\n:::\n\n::: figure\n{#g}\n{{ pair.crv }}\n\n{#e}\n{{ notes.crv }}\n:::\n', 'head.crv': '= Q\n', 'refs.crv': ':: k\n: Ada. Title. 2026.\n', 'pair.crv': '![a](a.png)\n^ One\n\n![b](b.png)\n^ Two\n', 'notes.crv': '[^n]: Note.\n' });
+  const all = run([join(named, 'main.crv')]);
+  assert.match(all.stdout, /\\hyperref\[Q\]\{go\}/);
+  assert.match(all.stdout, /\\leavevmode/);
+  assert.doesNotMatch(all.stderr, /citation-unresolved/);
+  assert.equal(all.stdout.match(/\\begin\{minipage\}/g)?.length, 2, all.stdout);
+  assert.equal(all.stdout.match(/\\subcaption/g)?.length, 2, all.stdout);
   const group = run([join(root, 'group.crv')]);
   assert.equal(group.stdout.match(/\\begin\{minipage\}/g)?.length, 2, group.stdout + group.stderr);
 });

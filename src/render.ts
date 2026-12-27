@@ -42,7 +42,7 @@ const BLOCK_TYPES = new Set(['document', 'heading', 'paragraph', 'block_quote', 
 
 export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderResult {
   if (tree.type !== 'document') throw new TypeError(`Expected a Carve document AST, got ${tree.type}`);
-  const document = { ...tree, children: spliceIncludes(expandSnippets(tree, supplied).children ?? []) };
+  const document = placeIncludes(expandSnippets(tree, supplied));
   const invalidFrontmatter: AstNode[] = [];
   const metadata = readMetadata(document, (node) => invalidFrontmatter.push(node));
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
@@ -70,14 +70,31 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   };
 }
 
-/** The nodes with the content of every expanded include without an id or caption in its place, less that content's frontmatter, which prints nothing. */
-function spliceIncludes(nodes: AstNode[]): AstNode[] {
-  return nodes.flatMap((node): AstNode[] => {
+/** Nodes that print nothing where they stand. */
+const SILENT = new Set(['frontmatter', 'footnote', 'comment', 'link_reference_definition', 'abbreviation_def', 'citation_definition', 'snippet_definition']);
+
+/** The document with the content of every expanded include in its place. An id on an include passes to its first printed block. */
+function placeIncludes(document: AstNode): AstNode {
+  const renamed = new Map<string, string>();
+  const place = (nodes: AstNode[]): AstNode[] => nodes.flatMap((node): AstNode[] => {
     if (!node.children) return [node];
-    const children = spliceIncludes(node.children);
-    if (node.type === 'include' && !node.caption && nodeId(node) === undefined) return children.filter((child) => child.type !== 'frontmatter');
-    return [children.length === node.children.length && children.every((child, index) => child === node.children![index]) ? node : { ...node, children }];
+    const children = place(node.children);
+    if (node.type !== 'include' || node.caption) return [children.length === node.children.length && children.every((child, index) => child === node.children![index]) ? node : { ...node, children }];
+    const id = nodeId(node); const first = children.findIndex((child) => !SILENT.has(child.type));
+    if (id !== undefined && first >= 0) {
+      const own = nodeId(children[first]!);
+      if (own === undefined) children[first] = { ...children[first]!, attrs: { ...(children[first]!.attrs as object | undefined), id } };
+      else renamed.set(id, own);
+    }
+    return children.filter((child) => child.type !== 'frontmatter');
   });
+  const placed = { ...document, children: place(document.children ?? []) };
+  if (renamed.size === 0) return placed;
+  const follow = (node: AstNode): AstNode => {
+    const target = node.type === 'link' ? renamed.get(fragment(node.href) ?? '') : undefined;
+    return { ...node, ...(target !== undefined && { href: `#${encodeURIComponent(target)}` }), ...(node.children && { children: node.children.map(follow) }) };
+  };
+  return follow(placed);
 }
 
 /** The labels of every id that a link in the document names. */
