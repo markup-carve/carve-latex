@@ -706,7 +706,7 @@ function withoutNumberLabel(nodes: AstNode[]): AstNode[] {
 function table(node: AstNode, context: Context): string {
   // C2-A table: head, body and foot groups hold the rows; the head group is the repeated header.
   const groups = (node.children ?? []).filter((group) => group.type === 'table_head' || group.type === 'table_body' || group.type === 'table_foot');
-  const rows = groups.flatMap((group) => (group.children ?? []).filter((row) => row.type === 'table_row'));
+  const rows = groups.flatMap((group) => withSpanMarkers((group.children ?? []).filter((row) => row.type === 'table_row')));
   const columns = Math.max(1, ...rows.map((row) => (row.children ?? []).length));
   const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.valign ?? column.resolvedValign }));
   const headRows = groups.filter((group) => group.type === 'table_head').reduce((count, group) => count + (group.children ?? []).filter((row) => row.type === 'table_row').length, 0);
@@ -716,6 +716,7 @@ function table(node: AstNode, context: Context): string {
   rows.slice(0, headRows).forEach((row) => (row.children ?? []).forEach((cell, index) => {
     const align = alignmentName(cell.align);
     if (align && index < columns && (cell.header === true || cell.span !== undefined)) alignmentNames[index] = align;
+    if (cell.valign !== undefined && columnsMetadata[index] && (cell.header === true || cell.span !== undefined)) columnsMetadata[index]!.valign = cell.valign;
   }));
   const columnSpecs = alignmentNames.map((name, index) => columnSpec(name, columnsMetadata[index]));
   const spans = resolveSpans(rows);
@@ -769,6 +770,53 @@ function columnSpec(align: string | undefined, column: Record<string, unknown> |
 }
 
 type SpanSlot = { rowspan: number; colspan: number; covered?: 'row' | 'column' };
+
+/** The widest span HTML allows, and the most cells the spans of one row group may add. */
+const MAX_COLSPAN = 1000; const MAX_SPAN_CELLS = 100_000;
+
+/**
+ * The rows of one group with a marker cell for every slot an imported span
+ * covers. Such a table has counts and no markers (C2-A-093); with them, each
+ * cell stands at its own column. Rows with markers of their own stay as they are.
+ */
+function withSpanMarkers(rows: AstNode[]): AstNode[] {
+  const all = rows.flatMap((row) => row.children ?? []);
+  if (all.some((cell) => cell.span !== undefined) || !all.some((cell) => Number(cell.colspan ?? 1) > 1 || Number(cell.rowspan ?? 1) > 1)) return rows;
+  let added = 0;
+  // Spans from above by first column.
+  const above: Array<{ rows: number; width: number } | undefined> = [];
+  const result: AstNode[] = [];
+  for (const row of rows) {
+    const cells: AstNode[] = []; const started: typeof above = [];
+    const fill = (count: number, span?: 'rowspan' | 'colspan') => {
+      added += count;
+      for (let index = 0; index < count && added <= MAX_SPAN_CELLS; index += 1) cells.push({ type: 'table_cell', children: [], ...(span && { span }) });
+    };
+    const pass = (column: number) => {
+      const held = above[column];
+      if (held && (held.rows -= 1) === 0) above[column] = undefined;
+      return held;
+    };
+    const cover = () => {
+      for (let held = pass(cells.length); held && added <= MAX_SPAN_CELLS; held = pass(cells.length)) fill(held.width, 'rowspan');
+    };
+    for (const cell of row.children ?? []) {
+      cover();
+      const column = cells.length; const width = Math.min(MAX_COLSPAN, Number(cell.colspan ?? 1));
+      cells.push(cell);
+      fill(width - 1, 'colspan');
+      // A span from above that this cell lies over ends no later for it.
+      for (let next = column + 1; next < cells.length; next += 1) pass(next);
+      if (Number(cell.rowspan ?? 1) > 1) started[column] = { rows: Number(cell.rowspan) - 1, width };
+    }
+    while (cells.length < above.length && added <= MAX_SPAN_CELLS) { if (above[cells.length]) cover(); else fill(1); }
+    if (added > MAX_SPAN_CELLS) return rows;
+    started.forEach((held, column) => { above[column] = held; });
+    while (above.length > 0 && !above[above.length - 1]) above.length -= 1;
+    result.push({ ...row, children: cells });
+  }
+  return result;
+}
 
 // The PART 9 §13 T5 walk as carve-js runs it: a marker with no origin, or whose span would cover another cell, stays a cell.
 function resolveSpans(rows: AstNode[]): SpanSlot[][] {
