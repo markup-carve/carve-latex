@@ -2,6 +2,8 @@ import { decodeTree, encodeTree, renderWithDocumentTransforms, type DocumentNode
 import { carveExtensions } from './citations.js';
 import type { AstNode, PublishOptions } from './types.js';
 
+const DEFINITIONS = new Set(['footnote', 'snippet_definition', 'abbreviation_def', 'citation_definition', 'link_reference_definition']);
+
 function holds(value: unknown, type: string): boolean {
   if (Array.isArray(value)) return value.some((item) => holds(item, type));
   if (value === null || typeof value !== 'object') return false;
@@ -31,13 +33,19 @@ function withoutUnusedNotes(document: AstNode): AstNode {
     if (node.type === 'snippet_use') reach('snippet_definition', node.name);
     return node === root || !isDefinition(node);
   });
+  const kept = (item: unknown): unknown[] => (item as AstNode | null)?.type === 'footnote' && !reached.has(item) && holds(item, 'snippet_use')
+    ? definitionsIn(item).flatMap(kept) : [prune(item)];
   const prune = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.filter((item) => (item as AstNode | null)?.type !== 'footnote' || reached.has(item) || !holds(item, 'snippet_use')
-      // An include in the note may define what printed text uses.
-      || holds(item, 'snippet_definition') || holds((item as AstNode).children, 'footnote')).map(prune);
+    if (Array.isArray(value)) return value.flatMap(kept);
     return value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, prune(item)])) : value;
   };
   return prune(document) as AstNode;
+}
+
+/** The definitions an include brought into a footnote. Printed text can use them. */
+function definitionsIn(value: unknown): AstNode[] {
+  if (value === null || typeof value !== 'object') return [];
+  return Object.values(value).flatMap((item) => DEFINITIONS.has(String((item as AstNode | null)?.type)) ? [item as AstNode] : definitionsIn(item));
 }
 
 /** The node a JSON pointer into the tree names. */
