@@ -522,8 +522,18 @@ function heading(node: AstNode, context: Context): string {
   const star = context.options.numberedHeadings ? '' : '*';
   const id = nodeId(node);
   const label = id ? `\\label{${context.label(id)}}` : '';
-  const inner = movingInlines(node.children ?? [], context);
-  return `\\${name}${star}{${inner.text}}${label}${inner.labels}`;
+  const nodes = node.children ?? []; const before = context.notes.references;
+  const inner = movingInlines(nodes, context);
+  // A starred heading takes no short text and prints nowhere else.
+  const short = !star && context.notes.references > before ? `[{${withoutNotes(nodes, context)}}]` : '';
+  return `\\${name}${star}${short}{${inner.text}}${label}${inner.labels}`;
+}
+
+/** The text of a heading for the table of contents, bookmarks and running heads, where a footnote stops the build. */
+function withoutNotes(nodes: AstNode[], context: Context): string {
+  const { notes, diagnostics } = context; const outer = notes.silent; const reported = diagnostics.length;
+  notes.silent = true;
+  try { return movingInlines(nodes, context).text; } finally { notes.silent = outer; diagnostics.length = reported; }
 }
 
 // LaTeX stops with "Too deeply nested" past six nested lists, or four of one

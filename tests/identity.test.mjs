@@ -28,7 +28,7 @@ test('a shared note first used where TeX loses it prints after the block', () =>
   for (const [source, end] of [
     ['![a](a.png)\n^ Cap[^x]\n\nLater[^x].\n', '\\end{figure}'],
     ['|= H[^x] |\n| 1 |\n\nLater[^x].\n', '\\end{longtable}'],
-    ['# Head[^x]\n\nLater[^x].\n', '\\section{Head\\textsuperscript{\\ref{fn:x}}}\\label{Head}'],
+    ['# Head[^x]\n\nLater[^x].\n', '\\section[{Head}]{Head\\textsuperscript{\\ref{fn:x}}}\\label{Head}'],
     [':: Term[^x]\n: Body\n\nLater[^x].\n', '\\item[Term\\textsuperscript{\\ref{fn:x}}]\\leavevmode'],
     ['A{^b[^x]^}\n\nLater[^x].\n', 'A\\textsuperscript{b\\textsuperscript{\\ref{fn:x}}}'],
     ['A[^y].\n\n[^y]: To [^x] and [^x].\n', '\\ref{fn:x}}.}'],
@@ -37,6 +37,13 @@ test('a shared note first used where TeX loses it prints after the block', () =>
     assert.ok(value.includes(`${end}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:x}shared}`), value);
     assert.equal(count(value, 'shared'), 1);
   }
+});
+
+test('a footnote in a heading stays out of the table of contents', () => {
+  assert.equal(tex('= Head^[note]\n').value.trim(), '\\section[{Head}]{Head\\footnote{note}}\\label{Head}');
+  assert.equal(tex('= Head^[note]\n', { numberedHeadings: false }).value.trim(), '\\section*{Head\\footnote{note}}\\label{Head}');
+  assert.equal(tex('= Head\n').value.trim(), '\\section{Head}\\label{Head}');
+  assert.deepEqual(codes(tex('= Head `x`{=latex}^[note]\n')), ['raw-latex-disabled']);
 });
 
 test('notes of one block print in the order of their numbers', () => {
