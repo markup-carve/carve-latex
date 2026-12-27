@@ -2,17 +2,15 @@ import { decodeTree, encodeTree, renderWithDocumentTransforms, type DocumentNode
 import { carveExtensions } from './citations.js';
 import type { AstNode, PublishOptions } from './types.js';
 
-const DEFINITIONS = new Set(['footnote', 'snippet_definition', 'abbreviation_def', 'citation_definition', 'link_reference_definition']);
-
-function holds(value: unknown, type: string): boolean {
-  if (Array.isArray(value)) return value.some((item) => holds(item, type));
+function holdsUse(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(holdsUse);
   if (value === null || typeof value !== 'object') return false;
-  if ((value as AstNode).type === type) return true;
-  return Object.values(value).some((item) => holds(item, type));
+  if ((value as AstNode).type === 'snippet_use') return true;
+  return Object.values(value).some(holdsUse);
 }
 
-/** The document without the footnotes that hold a snippet use and never print, so that their uses neither fail nor spend the budget. */
-function withoutUnusedNotes(document: AstNode): AstNode {
+/** The document without the snippet uses in footnotes that never print, so that they neither fail nor spend the budget. */
+function withoutUnprintedUses(document: AstNode): AstNode {
   const isDefinition = (node: AstNode): boolean => node.type === 'footnote' || node.type === 'snippet_definition';
   const definitions = new Map<string, AstNode[]>(); const reached = new Set<unknown>(); const queue: unknown[] = [];
   const scan = (value: unknown, found: (node: AstNode) => boolean): void => {
@@ -33,19 +31,17 @@ function withoutUnusedNotes(document: AstNode): AstNode {
     if (node.type === 'snippet_use') reach('snippet_definition', node.name);
     return node === root || !isDefinition(node);
   });
-  const kept = (item: unknown): unknown[] => (item as AstNode | null)?.type === 'footnote' && !reached.has(item) && holds(item, 'snippet_use')
-    ? definitionsIn(item).flatMap(kept) : [prune(item)];
-  const prune = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.flatMap(kept);
-    return value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, prune(item)])) : value;
+  // Only the uses go: links, citations and printed snippets may rely on everything else in the note.
+  const blank = (value: unknown, unused: boolean): unknown => {
+    if (Array.isArray(value)) return value.map((item) => blank(item, unused));
+    if (value === null || typeof value !== 'object') return value;
+    const node = value as AstNode;
+    if (unused && node.type === 'snippet_use') return node.mode === 'block' ? { type: 'paragraph', children: [] } : { type: 'text', value: '' };
+    // A snippet or a bibliography that an include brought into the note can still print elsewhere.
+    const inside = node.type === 'footnote' ? !reached.has(node) : unused && node.type !== 'snippet_definition' && node.type !== 'directive';
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, blank(item, inside)]));
   };
-  return prune(document) as AstNode;
-}
-
-/** The definitions an include brought into a footnote. Printed text can use them. */
-function definitionsIn(value: unknown): AstNode[] {
-  if (value === null || typeof value !== 'object') return [];
-  return Object.values(value).flatMap((item) => DEFINITIONS.has(String((item as AstNode | null)?.type)) ? [item as AstNode] : definitionsIn(item));
+  return blank(document, false) as AstNode;
 }
 
 /** The node a JSON pointer into the tree names. */
@@ -60,8 +56,8 @@ function nodeAt(document: AstNode, path: string): AstNode {
  * view (C2-N-091, C2-A-221). `failed` receives every use that stays as source.
  */
 export function expandSnippets(source: AstNode, options: PublishOptions = {}, failed: (node: AstNode, code: string, message: string) => void = () => undefined): AstNode {
-  if (!holds(source, 'snippet_use')) return source;
-  const document = withoutUnusedNotes(source);
+  if (!holdsUse(source)) return source;
+  const document = withoutUnprintedUses(source);
   const extensions = carveExtensions(options);
   let view: DocumentNode | undefined;
   const capture = { name: 'carve-latex-render-view', transform: (tree: DocumentNode) => (view = tree) };

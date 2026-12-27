@@ -124,4 +124,10 @@ test('a failed snippet in a footnote is reported only when the footnote prints',
   writeFileSync(join(root, 'part.crv'), '{$s}: World\n');
   writeFileSync(join(root, 'one.crv'), 'Hello {{ $s }}.\n\n[^n]: Note {{ $s }} {{ $missing }}\n\n    {{ part.crv }}\n');
   assert.match(run(join(root, 'one.crv'), '--strict').stdout, /Hello World\./);
+  writeFileSync(join(root, 'part.crv'), '[k]: https://part.example\n\n{$s}: [part][k]\n\n::: references\n:: b\n: Entry {{ $e }}\n:::\n\n{$e}: Title\n');
+  writeFileSync(join(root, 'one.crv'), 'Hello {{ $s }} :cite[b].\n\n[k]: https://main.example\n\n[^n]: Note\n\n    {{ $missing }}\n\n    {{ part.crv }}\n');
+  const scoped = run(join(root, 'one.crv'), '--strict');
+  assert.deepEqual([scoped.status, scoped.stderr], [0, '']);
+  assert.match(scoped.stdout, /part\.example/);
+  assert.match(scoped.stdout, /Entry Title/);
 });
