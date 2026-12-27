@@ -32,6 +32,8 @@ test('an imported span goes on past a short row, a later marker and a merged blo
   assert.deepEqual(span('|a|b|\n|c|d|\n|^|e|\n|f|g|\n', [0, 0, { rowspan: 4 }]),
     ['\\multirow{4}{*}{a} & b \\\\', ' & \\multirow{2}{*}{c} & d \\\\', ' &  & e \\\\', ' & f & g \\\\']);
   assert.deepEqual(span('|a|b|\n|^|c|\n', [0, 0, { colspan: 2, rowspan: 2 }]), ['\\multicolumn{2}{l}{\\multirow{2}{*}{a}} & b \\\\', ' &  & c \\\\']);
+  assert.deepEqual(span('|a|b|c|\n|^|^|d|\n|x|^|e|\n', [0, 0, { colspan: 2 }], [2, 0, { colspan: 2 }]),
+    ['\\multicolumn{2}{l}{\\multirow{2}{*}{a}} & \\multirow{3}{*}{b} & c \\\\', ' &  &  & d \\\\', '\\multicolumn{2}{l}{x} &  & e \\\\']);
 });
 
 test('a head cell sets the vertical alignment of its column', () => {

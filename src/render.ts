@@ -682,34 +682,34 @@ function withSpanMarkers(rows: AstNode[]): AstNode[] {
   if (!rows.some((row) => (row.children ?? []).some((cell) => Number(cell.colspan ?? 1) > 1 || Number(cell.rowspan ?? 1) > 1))) return rows;
   const filler = (count: number, span?: 'rowspan' | 'colspan'): AstNode[] => Array.from({ length: count }, () => ({ type: 'table_cell', children: [], ...(span && { span }) }));
   // Spans from above by first column. The first row below decides whether markers spell the span or its count does.
-  const above: Array<{ rows: number; width: number; spelled?: boolean } | undefined> = [];
+  const above: Array<{ rows: number; width: number; counted: boolean; spelled?: boolean } | undefined> = [];
   return rows.map((row) => {
     const authored = row.children ?? [];
     const cells: AstNode[] = [];
     const started: typeof above = [];
-    /** Fills the slots covered from above; returns the width of the span that `next` spells. */
+    /** Fills the slots covered from above; returns how many more slots `next` covers without markers of their own. */
     const cover = (next?: AstNode): number => {
       for (let held = above[cells.length]; held; held = above[cells.length]) {
         const column = cells.length;
         held.spelled ??= next?.span === 'rowspan';
         held.rows -= 1;
         if (held.rows === 0 || (held.spelled && next?.span !== 'rowspan')) above[column] = undefined;
-        if (held.spelled) return next?.span === 'rowspan' ? held.width : 1;
+        if (held.spelled) return next?.span === 'rowspan' && held.counted ? held.width - 1 : 0;
         cells.push(...filler(held.width, 'rowspan'));
       }
-      return 1;
+      return 0;
     };
-    const markers = (from: number, spans: string[]): number => { let end = from; while (spans.includes(String(authored[end]?.span))) end += 1; return end - from; };
     authored.forEach((cell, index) => {
-      const spelled = cover(cell);
+      const unmarked = cover(cell);
       const column = cells.length;
       cells.push(cell);
-      if (cell.span !== undefined) { cells.push(...filler(spelled - 1 - markers(index + 1, ['rowspan', 'colspan']), 'rowspan')); return; }
-      const marked = markers(index + 1, ['colspan']);
+      if (cell.span !== undefined) { cells.push(...filler(unmarked, 'rowspan')); return; }
+      let marked = 0;
+      while (authored[index + 1 + marked]?.span === 'colspan') marked += 1;
       // 1000 is the widest span HTML allows.
       const width = marked > 0 ? marked + 1 : Math.min(1000, Number(cell.colspan ?? 1));
       if (marked === 0) cells.push(...filler(width - 1, 'colspan'));
-      if (Number(cell.rowspan ?? 1) > 1) started[column] = { rows: Number(cell.rowspan) - 1, width };
+      if (Number(cell.rowspan ?? 1) > 1) started[column] = { rows: Number(cell.rowspan) - 1, width, counted: marked === 0 };
     });
     while (cells.length < above.length) { if (above[cells.length]) cover(); else cells.push(...filler(1)); }
     started.forEach((held, column) => { above[column] = held; });
