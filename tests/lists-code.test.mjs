@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderCarve } from '../dist/index.js';
+import { parseCarve, renderAst, renderCarve } from '../dist/index.js';
 
 const tex = (source, options = {}) => renderCarve(source, { standalone: false, ...options });
 /** The characters a rendered code block prints. */
@@ -42,9 +42,21 @@ test('a list too deep to nest still numbers in its style', () => {
   assert.ok(value.includes('\\par iv) e\n\\par v) f'), value);
 });
 
+test('a list starting at zero, or past the Roman numbers, prints a decimal label', () => {
+  const from = (start, style, count = 2) => {
+    const tree = parseCarve(Array.from({ length: count }, () => 'i. x').join('\n'));
+    Object.assign(tree.children[0].marker, { start, style });
+    return renderAst(tree, { standalone: false }).value;
+  };
+  for (const style of ['a', 'A', 'i', 'I']) assert.match(from(0, style), /\}\n\\item\[0\.\] x\n\\item x\n/, style);
+  assert.match(from(3999, 'i'), /\\setcounter\{enumi\}\{3998\}[^]*\\item x\n\\item\[4000\.\] x/);
+  assert.ok(from(999999999, 'I').length < 200);
+});
+
 test('a width above an image applies to it unless the image has its own', () => {
   assert.match(tex('{width=0.25}\n![A](a.png)\n').value, /\[width=0\.25\\linewidth\]/);
   assert.match(tex('{width=0.25}\n![A](a.png)\n^ Caption\n').value, /\[width=0\.25\\linewidth\]/);
   assert.match(tex('{width=0.25}\n![A](a.png){width=0.5}\n').value, /\[width=0\.5\\linewidth\]/);
   assert.match(tex('{width=0.25}\n![A](a.png) text\n').value, /\[width=\\linewidth\]/);
+  assert.match(tex('::: figure\n{width=0.25}\n![A](a.png)\n^ One\n\n![B](b.png)\n^ Two\n:::\n').value, /\[width=0\.25\\linewidth\]/);
 });

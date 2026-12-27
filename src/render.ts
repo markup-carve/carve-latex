@@ -447,13 +447,13 @@ const DEFAULT_LABELS = ['1.', '(a)', 'i.', 'A.'];
 const COUNTER_FORMATS: Record<string, string> = { a: '\\alph', A: '\\Alph', i: '\\roman', I: '\\Roman' };
 const ROMAN: Array<[number, string]> = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
 
-/** The number of an ordered item in its list's style: 28 is "ab" or "xxviii". */
+/** The number of an ordered item in its list's style: 28 is "ab" or "xxviii"; 0 has no letters and stays "0". */
 function orderedNumber(value: number, style: string): string {
   let text = '';
   let rest = value;
   if (/^a$/i.test(style)) for (; rest > 0; rest = Math.floor((rest - 1) / 26)) text = String.fromCharCode(97 + (rest - 1) % 26) + text;
-  else if (/^i$/i.test(style)) for (const [size, letters] of ROMAN) for (; rest >= size; rest -= size) text += letters;
-  return /^[AI]$/.test(style) ? text.toUpperCase() : text || String(value);
+  else if (/^i$/i.test(style) && value < 4000) for (const [size, letters] of ROMAN) for (; rest >= size; rest -= size) text += letters;
+  return (/^[AI]$/.test(style) ? text.toUpperCase() : text) || String(value);
 }
 
 function list(node: AstNode, context: Context): string {
@@ -461,9 +461,13 @@ function list(node: AstNode, context: Context): string {
   const ordered = listMarker.kind === 'ordered';
   const first = ordered && typeof listMarker.start === 'number' ? listMarker.start : 1;
   const style = String(listMarker.style ?? '1'); const delimiter = String(listMarker.delimiter ?? '.');
+  // \alph stops the build past 26, and 0 or a Roman number past 3999 needs a decimal label.
+  const last = /^a$/i.test(style) ? 26 : /^i$/i.test(style) ? 3999 : Infinity;
+  const explicit = (value: number): boolean => last !== Infinity && (value < 1 || value > last);
   return nested(ordered ? 'enumerate' : 'itemize', node, context, (flat) => {
     const counter = ['enumi', 'enumii', 'enumiii', 'enumiv'][context.depth.enumerate - 1];
-    const start = !flat && first !== 1 ? `\\setcounter{${counter}}{${first - 1}}\n` : '';
+    // An explicit label does not step the counter.
+    const start = !flat && first !== 1 && !explicit(first) ? `\\setcounter{${counter}}{${first - 1}}\n` : '';
     const label = !flat && ordered && `${style}${delimiter}` !== DEFAULT_LABELS[context.depth.enumerate - 1]
       ? `\\renewcommand{\\label${counter}}{${COUNTER_FORMATS[style] ?? '\\arabic'}{${counter}}${delimiter}}\n` : '';
     return start + label + (node.children ?? []).map((item, index) => {
@@ -472,10 +476,9 @@ function list(node: AstNode, context: Context): string {
       if (mark && mark !== 'x') diagnostic(context, item, 'task-state-normalized', `The task state "${mark}" prints as an open box.`, 'normalized');
       const marker = task ? (mark === 'x' ? '$\\boxtimes$ ' : '$\\square$ ') : '';
       const content = `${marker}${listContent(item, context)}`;
-      const number = `${orderedNumber(first + index, style)}${delimiter}`;
-      if (flat) return `\\par ${ordered ? `${number} ` : '$\\bullet$ '}${content}`;
-      // \alph and \Alph stop the build past 26.
-      return ordered && /^a$/i.test(style) && first + index > 26 ? `\\item[${number}] ${content}` : `\\item ${content}`;
+      const number = (): string => `${orderedNumber(first + index, style)}${delimiter}`;
+      if (flat) return `\\par ${ordered ? `${number()} ` : '$\\bullet$ '}${content}`;
+      return ordered && explicit(first + index) ? `\\item[${number()}] ${content}` : `\\item ${content}`;
     }).join('\n');
   });
 }
@@ -757,7 +760,8 @@ function figureGroup(node: AstNode, context: Context): string {
   return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node) : ''}\n\\end{figure}`;
 }
 
-function figureTarget(node: AstNode, context: Context): string {
+function figureTarget(target: AstNode, context: Context): string {
+  const node = withImageWidth(target);
   const body = figureBody(node, context);
   const captionNodes = captionInlines(node.caption);
   if (!captionNodes) return anchored(node, body, context);
