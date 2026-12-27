@@ -83,6 +83,7 @@ test('snippets past the derived text budget are reported', () => {
   const source = `{$s}: ${'x '.repeat(15_000)}\n\n${'A {{ $s }}\n\n'.repeat(40)}`;
   assert.deepEqual(codes(renderCarve(source)), ['derived-text-budget']);
   assert.throws(() => renderCarve(source, { strict: true }), /Strict publishing/);
+  assert.deepEqual(codes(renderCarve(`*[API]: ${'x '.repeat(15_000)}\n\n{$s}: API\n\n${'A {{ $s }}\n\n'.repeat(45)}`)), []);
 });
 
 test('a snippet use that stays as source is reported', () => {

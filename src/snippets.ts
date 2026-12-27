@@ -27,9 +27,8 @@ export function expandSnippets(document: AstNode, options: PublishOptions = {}, 
   const capture = { name: 'carve-latex-render-view', transform: (tree: DocumentNode) => (view = tree) };
   const { diagnostics } = renderWithDocumentTransforms(decodeTree(JSON.stringify(document), { extensions }), [capture], { extensions, maxLosses: Number.MAX_SAFE_INTEGER });
   for (const item of diagnostics) {
-    const node = nodeAt(document, item.path ?? '');
-    // The budget is reported once, at the first use or abbreviation that no longer fits.
-    if (item.code.startsWith('snippet-') || (item.code === 'derived-text-budget' && holdsUse(node))) failed(node, item.code, item.message);
+    // The budget covers abbreviations too, and only the message tells which one ran out.
+    if (item.code.startsWith('snippet-') || (item.code === 'derived-text-budget' && item.message.startsWith('Wrote a snippet use'))) failed(nodeAt(document, item.path ?? ''), item.code, item.message);
   }
   return view ? JSON.parse(encodeTree(view)) as AstNode : document;
 }
