@@ -153,3 +153,13 @@ test('supplied records are told apart from comments, and a lone star is no key',
   assert.deepEqual(codes(renderCarve(':cite[k]', { generatedBibliography: '@comment{k, no record}' })), ['citation-unresolved']);
   assert.deepEqual(codes(renderCarve(':cite[k]', { generatedBibliography: '@misc(k, title={Real})' })), []);
 });
+
+test('only a record at the top level of a supplied bibliography counts as supplied', () => {
+  const missing = (generatedBibliography) => codes(renderCarve(':cite[k]', { generatedBibliography }));
+  for (const source of ['@comment{\n@misc{k, title={Old}}\n}', '@Comment(\n@misc{k, title={Old}}\n)', '@misc{a, note={\n@misc{k, title={Old}}\n}}', '@misc(a, note="x)\n@misc{k, t={}}")', '% @misc{k, title={Old}}', '@misc{k, title={Unfinished}']) {
+    assert.deepEqual(missing(source), ['citation-unresolved'], source);
+  }
+  for (const source of ['@comment{x {y}}\n@misc{k, title={Real}}', '@misc{a, title={A}} @misc{k, title={Real}}', '@string{x = "y"}\n@misc{k,\n  title = {5" disk}\n}']) {
+    assert.deepEqual(missing(source), [], source);
+  }
+});
