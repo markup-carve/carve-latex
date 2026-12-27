@@ -18,7 +18,7 @@ export interface PublishingDiagnostic {
   fidelity: Fidelity;
   confidence: Confidence;
   path?: string;
-  /** `file` names the included file the position is counted in; absent for the top-level document. */
+  /** `file` names the project chapter or included file the position is counted in; absent for a single top-level document. */
   source?: { file?: string; line?: number; column?: number; offset?: number };
 }
 
