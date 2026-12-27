@@ -22,6 +22,8 @@ type Context = {
   citations: Map<string, string>;
   /** Names a changed citation key may not take. */
   citationNames: () => Set<string>;
+  /** The keys in the generated bibliography, which a citation may take but a numbered key may not. */
+  suppliedNames: Set<string>;
   citationDefinitions: Map<string, AstNode>;
   /** The CSL JSON resources, undefined where a file cannot be read. */
   csl: Array<{ file: string; items?: unknown; ids: string[] }>;
@@ -73,7 +75,7 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const label = allocateLabels(ids);
   let names: Set<string> | undefined;
   const context: Context = { options, diagnostics: [], notes: collectNotes(document, noteReferences, repeatedNotes), label,
-    citations: new Map(), csl: readCsl(options), citationNames: () => (names ??= citationNames(document, context)), citationDefinitions: citationDefinitions(document),
+    citations: new Map(), csl: readCsl(options), citationNames: () => (names ??= citationNames(document, context)), suppliedNames: suppliedKeys(options.generatedBibliography ?? ''), citationDefinitions: citationDefinitions(document),
     abbreviations: collect(document, 'abbreviation_def', 'key'), path: [],
     linked: new Set([...targets].filter((target) => ids.has(target)).map((target) => label(target))), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
@@ -1105,13 +1107,18 @@ function readCsl(options: PublishOptions): Context['csl'] {
   });
 }
 
+/** The keys of the records in BibLaTeX source. */
+function suppliedKeys(source: string): Set<string> {
+  return new Set([...source.matchAll(/^\s*@(?!(?:comment|string|preamble)\b)\w+\s*[{(]\s*([^\s,={}]+)\s*,/gim)].map((match) => match[1]!));
+}
+
 /** The BibLaTeX key for a cited one: itself where BibLaTeX can read it, else a changed key no other citation has. */
 function bibKey(authored: string, context: Context): string {
   const known = context.citations.get(authored);
   if (known !== undefined) return known;
   const base = citationKey(authored); let key = base;
   if (key !== authored) {
-    for (let number = 2; context.citationNames().has(key); number += 1) key = `${base}-${number}`;
+    for (let number = 2; context.citationNames().has(key) || (key !== base && context.suppliedNames.has(key)); number += 1) key = `${base}-${number}`;
     context.citationNames().add(key);
   }
   context.citations.set(authored, key);
@@ -1135,7 +1142,7 @@ function prepareBibliography(context: Context): void {
     catch { diagnostic(context, { type: 'citation_definition' }, 'csl-import-degraded', `Could not import CSL JSON resource ${file}.`, 'degraded'); }
   }
   const supplied = [context.options.generatedBibliography ?? '', ...entries].join('\n\n');
-  const known = new Set([...supplied.matchAll(/^\s*@\w+\s*\{\s*([^\s,={}]+)\s*,/gm)].map((match) => match[1]!));
+  const known = suppliedKeys(supplied);
   if (cited.length === 0 && entries.length === 0 && !context.options.generatedBibliography) return;
   for (const [authored, key] of cited) {
     const definition = context.citationDefinitions.get(authored);

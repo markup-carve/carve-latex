@@ -146,3 +146,10 @@ test('a supplied bibliography entry gets no unresolved stub', () => {
     assert.deepEqual(codes(result), [], id);
   }
 });
+
+test('supplied records are told apart from comments, and a lone star is no key', () => {
+  assert.match(tex(':cite[a-b] :cite[a b]', { bibliography: ['r.bib'], generatedBibliography: '@misc{a-b-2,\n  title = {Other}\n}' }).value, /\\autocite\{a-b\} \\autocite\{a-b-3\}/);
+  assert.doesNotMatch(tex(':cite[*]', { bibliography: ['r.bib'] }).value, /\{\*\}/);
+  assert.deepEqual(codes(renderCarve(':cite[k]', { generatedBibliography: '@comment{k, no record}' })), ['citation-unresolved']);
+  assert.deepEqual(codes(renderCarve(':cite[k]', { generatedBibliography: '@misc(k, title={Real})' })), []);
+});
