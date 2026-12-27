@@ -78,10 +78,13 @@ function spliceIncludes(nodes: AstNode[]): AstNode[] {
     if (node.type !== 'include' || node.caption) return [children.length === node.children.length && children.every((child, index) => child === node.children![index]) ? node : { ...node, children }];
     const content = children.filter((child) => child.type !== 'frontmatter');
     if (nodeId(node) === undefined) return content;
-    // A heading that opens a quote or list item has to stay its first child.
-    const at = content[0]?.type === 'heading' ? 1 : 0;
-    return [...content.slice(0, at), { ...node, children: [] }, ...content.slice(at)];
+    return [{ ...node, children: [] }, ...content];
   });
+}
+
+/** Whether `spliceIncludes` left this include only for its id. */
+function isAnchor(node: AstNode): boolean {
+  return node.type === 'include' && !node.caption && node.children?.length === 0;
 }
 
 /** The labels of every id that a link in the document names. */
@@ -480,7 +483,7 @@ function listContent(node: AstNode, context: Context): string {
 // A heading drops the bullet of the item it opens, and leaves a quote "without
 // an \item". An empty line of no height in front of it avoids both.
 function openedByHeading(node: AstNode, value: string): string {
-  return node.children?.[0]?.type === 'heading' ? `\\leavevmode\\par\\nobreak\\kern-\\baselineskip\n${value}` : value;
+  return node.children?.find((child) => !isAnchor(child))?.type === 'heading' ? `\\leavevmode\\par\\nobreak\\kern-\\baselineskip\n${value}` : value;
 }
 
 function definitionList(node: AstNode, context: Context): string {
@@ -738,10 +741,16 @@ function figure(node: AstNode, context: Context): string {
 
 function figureGroup(node: AstNode, context: Context): string {
   // Definitions and comments print nothing, so they get no panel.
-  const anchors = (node.children ?? []).filter((panel) => panel.type === 'include' && panel.children?.length === 0);
-  const rendered = (node.children ?? []).filter((panel) => !anchors.includes(panel)).map((panel) => figureTarget(panel, context)).filter((panel) => panel.trim() !== '').map((panel) => `\\begin{minipage}{0.48\\linewidth}\n\\centering\n${panel}\n\\end{minipage}`).join('\\hfill\n');
+  let anchors = '';
+  const panels: string[] = [];
+  for (const panel of node.children ?? []) {
+    const value = figureTarget(panel, context).trim();
+    if (isAnchor(panel)) anchors += value;
+    else if (value) { panels.push(`${anchors}\\begin{minipage}{0.48\\linewidth}\n\\centering\n${value}\n\\end{minipage}`); anchors = ''; }
+  }
+  const rendered = panels.join('\\hfill\n') + anchors;
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
-  return `\\begin{figure}[htbp]\n\\centering\n${anchors.map((item) => figureTarget(item, context).trim()).join('')}${rendered}${captionText}${captionText ? figureLabel(node) : ''}\n\\end{figure}`;
+  return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node) : ''}\n\\end{figure}`;
 }
 
 function figureTarget(node: AstNode, context: Context): string {
