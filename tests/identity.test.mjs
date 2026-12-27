@@ -29,10 +29,11 @@ test('a shared note first used where TeX loses it prints after the block', () =>
     ['![a](a.png)\n^ Cap[^x]\n\nLater[^x].\n', '\\end{figure}'],
     ['|= H[^x] |\n| 1 |\n\nLater[^x].\n', '\\end{longtable}'],
     ['# Head[^x]\n\nLater[^x].\n', '\\section{Head\\textsuperscript{\\ref{fn:x}}}\\label{Head}'],
+    [':: Term[^x]\n: Body\n\nLater[^x].\n', '\\item[Term\\textsuperscript{\\ref{fn:x}}] Body'],
     ['A[^y].\n\n[^y]: To [^x] and [^x].\n', '\\ref{fn:x}}.}'],
   ]) {
     const { value } = tex(`${source}\n[^x]: shared\n`);
-    assert.ok(value.includes(`${end}\\stepcounter{footnote}\\footnotetext{\\label{fn:x}shared}`), value);
+    assert.ok(value.includes(`${end}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:x}shared}`), value);
     assert.equal(count(value, 'shared'), 1);
   }
 });
@@ -91,6 +92,17 @@ test('CSL entries follow the keys their citations take', () => {
   assert.match(result.value, /\\autocite\{a-b\} \\autocite\{a-b-2\}/);
   assert.match(result.value, /@misc\{a-b,\n {2}title = \{Space\}/); assert.match(result.value, /@misc\{a-b-2,\n {2}title = \{Comma\}/);
   assert.deepEqual(codes(result), []);
+});
+
+test('a changed key stays clear of CSL entries, and of nothing but citations', () => {
+  const root = mkdtempSync(join(tmpdir(), 'carve-latex-csl-')); const file = join(root, 'refs.json');
+  writeFileSync(file, JSON.stringify(['a-b-2', 'a-b', 'a b'].map((id) => ({ id, title: `T ${id}` }))));
+  const { value } = renderCarve(':cite[a b] :cite[a-b]', { cslBibliography: [file] });
+  assert.match(value, /\\autocite\{a-b-3\} \\autocite\{a-b\}/);
+  assert.match(value, /@misc\{a-b-3,\n {2}title = \{T a b\}/);
+  const noted = renderCarve('See :cite[a b][^a-b].\n\n[^a-b]: Note\n', { generatedBibliography: cslToBiblatex({ id: 'a b', title: 'Real' }) });
+  assert.deepEqual(codes(noted), []);
+  assert.equal([{ id: 'k', title: 'T' }].map(cslToBiblatex).length, 1);
 });
 
 test('a supplied bibliography entry gets no unresolved stub', () => {

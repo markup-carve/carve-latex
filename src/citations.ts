@@ -5,7 +5,14 @@ import { bibField, bibVerbatim, citationKey } from './escape.js';
 type CslName = { family?: string; given?: string; literal?: string };
 type CslItem = { id?: string; DOI?: string; URL?: string; type?: string; title?: string; author?: CslName[]; issued?: { 'date-parts'?: number[][] }; 'container-title'?: string; publisher?: string };
 
-export function cslToBiblatex(input: unknown, keyOf: (id: string) => string = citationKey): string {
+export function cslToBiblatex(input: unknown): string { return cslEntries(input, citationKey); }
+
+/** The ids of CSL JSON items, as `cslEntries` names them. */
+export function cslIds(input: unknown): string[] {
+  return (Array.isArray(input) ? input as CslItem[] : [input as CslItem]).map((item) => String(item?.id ?? item?.DOI ?? ''));
+}
+
+export function cslEntries(input: unknown, keyOf: (id: string) => string): string {
   const items = Array.isArray(input) ? input as CslItem[] : [input as CslItem];
   return items.map((item, index) => {
     const key = keyOf(String(item.id ?? item.DOI ?? `item-${index + 1}`));

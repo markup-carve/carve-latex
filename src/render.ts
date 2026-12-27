@@ -6,7 +6,7 @@ import { fragment, nodeId, walk } from './chapters.js';
 import { bibField, bibVerbatim, citationKey, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
 import { metadataOptions, readMetadata } from './metadata.js';
 import { applyTemplate, DEFAULT_TEMPLATE } from './template.js';
-import { CITE_EXTENSION, cslToBiblatex } from './citations.js';
+import { CITE_EXTENSION, cslEntries, cslIds } from './citations.js';
 import { expandSnippets } from './snippets.js';
 import type { AstNode, PublishOptions, PublishingDiagnostic, RenderResult } from './types.js';
 
@@ -23,6 +23,8 @@ type Context = {
   /** Names a changed citation key may not take. */
   citationNames: () => Set<string>;
   citationDefinitions: Map<string, AstNode>;
+  /** The CSL JSON resources, undefined where a file cannot be read. */
+  csl: Array<{ file: string; items: unknown }>;
   abbreviations: Map<string, AstNode>;
   path: string[];
   /** Labels of the ids that links in the document point at. */
@@ -64,7 +66,7 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const label = allocateLabels(ids);
   let names: Set<string> | undefined;
   const context: Context = { options, diagnostics: [], notes: collectNotes(document, noteReferences, repeatedNotes), label,
-    citations: new Map(), citationNames: () => (names ??= citationNames(document)), citationDefinitions: citationDefinitions(document),
+    citations: new Map(), csl: readCsl(options), citationNames: () => (names ??= citationNames(document, context)), citationDefinitions: citationDefinitions(document),
     abbreviations: collect(document, 'abbreviation_def', 'key'), path: [],
     linked: new Set([...targets].filter((target) => ids.has(target)).map((target) => label(target))), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
@@ -529,13 +531,13 @@ function definitionList(node: AstNode, context: Context): string {
   return nested('description', node, context, (flat) => {
     const lines: string[] = [];
     let terms: AstNode[] = [];
-    const flush = (content = '') => {
+    const flush = (content = '') => lines.push(withHeldNotes(context, () => {
       const inner = terms.map((term) => movingInlines([term], context, () => renderChildren(term.children ?? [], context)));
       const label = inner.map((term) => term.text).join('; ');
       const labels = inner.map((term) => term.labels).join('');
-      lines.push(`${flat ? `\\par \\textbf{${label}}` : `\\item[${label}]`}${labels ? `\\phantomsection${labels}` : ''} ${content}`.trimEnd());
       terms = [];
-    };
+      return `${flat ? `\\par \\textbf{${label}}` : `\\item[${label}]`}${labels ? `\\phantomsection${labels}` : ''} ${content}`.trimEnd();
+    }));
     for (const item of children) {
       if (item.type === 'definition_term') terms.push(item);
       else flush(listContent(item, context));
@@ -948,7 +950,8 @@ function withHeldNotes(context: Context, render: () => string): string {
   const held: AstNode[] = notes.held = [];
   try {
     let value = render();
-    for (const note of held) value += `\\stepcounter{footnote}\\footnotetext{\\label{${notes.labels.get(note)}}${renderChildren(note.children ?? [], context, true).trim()}}`;
+    // The boxed mark is never printed; it steps the counter and gives the note its own hyperref destination.
+    for (const note of held) value += `\\sbox0{\\footnotemark}\\footnotetext{\\label{${notes.labels.get(note)}}${renderChildren(note.children ?? [], context, true).trim()}}`;
     return value;
   } finally { delete notes.held; }
 }
@@ -968,13 +971,20 @@ function citation(node: AstNode, context: Context): string {
 }
 
 /** Every name the document may cite, which a changed key must stay clear of. */
-function citationNames(document: AstNode): Set<string> {
-  const names = new Set<string>();
+function citationNames(document: AstNode, context: Context): Set<string> {
+  const names = new Set([...context.citationDefinitions.keys(), ...context.csl.flatMap(({ items }) => (items === undefined ? [] : cslIds(items)))]);
   walk(document, (node) => {
-    const key = node.name === 'cite' ? plain(node).trim() : (node.props as { key?: unknown } | undefined)?.key ?? node.key;
+    const key = node.name === 'cite' ? plain(node).trim() : node.name === CITE_EXTENSION ? (node.props as { key?: unknown } | undefined)?.key : node.type === 'citation' ? node.key : undefined;
     if (typeof key === 'string') names.add(key);
   });
   return names;
+}
+
+function readCsl(options: PublishOptions): Context['csl'] {
+  return (options.cslBibliography ?? []).map((file) => {
+    const path = options.assetRoot && !isAbsolute(file) ? resolve(options.assetRoot, file) : file;
+    try { return { file, items: JSON.parse(readFileSync(path, 'utf8')) as unknown }; } catch { return { file, items: undefined }; }
+  });
 }
 
 /** The BibLaTeX key for a cited one: itself where BibLaTeX can read it, else a changed key no other citation has. */
@@ -999,11 +1009,10 @@ function citationGroup(node: AstNode, context: Context): string {
 function prepareBibliography(context: Context): void {
   const entries: string[] = [];
   const cited = [...context.citations];
-  for (const file of context.options.cslBibliography ?? []) {
-    const path = context.options.assetRoot && !isAbsolute(file) ? resolve(context.options.assetRoot, file) : file;
+  for (const { file, items } of context.csl) {
     try {
-      const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-      entries.push(cslToBiblatex(parsed, (id) => bibKey(id, context)));
+      if (items === undefined) throw new Error('unreadable');
+      entries.push(cslEntries(items, (id) => bibKey(id, context)));
     }
     catch { diagnostic(context, { type: 'citation_definition' }, 'csl-import-degraded', `Could not import CSL JSON resource ${file}.`, 'degraded'); }
   }
