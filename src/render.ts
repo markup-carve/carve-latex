@@ -694,13 +694,8 @@ function withSpanMarkers(rows: AstNode[]): AstNode[] {
         held.spelled ??= next?.span === 'rowspan';
         held.rows -= 1;
         if (held.rows === 0 || (held.spelled && next?.span !== 'rowspan')) above[column] = undefined;
-        if (held.spelled) {
-          if (next?.span !== 'rowspan') return 0;
-          // Markers may spell the other columns too, unless the width came from a count.
-          let own = 1;
-          while (!held.counted && own < held.width && authored[index + own]?.span !== undefined) own += 1;
-          return held.width - own;
-        }
+        // Markers may spell the other columns too, unless the width came from a count.
+        if (held.spelled) return next?.span === 'rowspan' && (held.counted || authored[index + 1]?.span === undefined) ? held.width - 1 : 0;
         cells.push(...filler(held.width, 'rowspan'));
       }
       return 0;
