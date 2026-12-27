@@ -68,7 +68,7 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const summary = { preserved: 0, normalized: 0, degraded: 0, dropped: 0 };
   for (const item of context.diagnostics) summary[item.fidelity] += 1;
   const report: RenderResult['report'] = { schemaVersion: 2, sourceFormat: 'carve-ast', targetFormat: 'latex', diagnostics: context.diagnostics, summary };
-  if (options.failOn && reportFails(report, options.failOn)) throw new Error(`Fidelity threshold ${options.failOn} was reached.`);
+  if (options.failOn !== undefined && reportFails(report, options.failOn)) throw new Error(`Fidelity threshold ${options.failOn} was reached.`);
   return { value, metadata, report };
 }
 

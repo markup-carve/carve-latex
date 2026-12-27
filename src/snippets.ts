@@ -1,5 +1,6 @@
 import { decodeTree, encodeTree, renderWithDocumentTransforms, type DocumentNode } from '@markup-carve/carve';
 import { carveExtensions } from './citations.js';
+import { walk } from './chapters.js';
 import type { AstNode, PublishOptions } from './types.js';
 
 function holdsUse(value: unknown): boolean {
@@ -26,7 +27,12 @@ export function expandSnippets(document: AstNode, options: PublishOptions = {}, 
   let view: DocumentNode | undefined;
   const capture = { name: 'carve-latex-render-view', transform: (tree: DocumentNode) => (view = tree) };
   const { diagnostics } = renderWithDocumentTransforms(decodeTree(JSON.stringify(document), { extensions }), [capture], { extensions, maxLosses: Number.MAX_SAFE_INTEGER });
+  const used = new Set<unknown>();
+  walk(document, (node) => { if (node.type === 'footnote_ref' || (node.type === 'xref' && node.namespace === 'footnote')) used.add(node.key); });
   for (const item of diagnostics) {
+    // A footnote that nothing refers to is not printed.
+    const block = nodeAt(document, (item.path ?? '').split('/').slice(0, 3).join('/'));
+    if (block.type === 'footnote' && !used.has(block.key)) continue;
     // The budget covers abbreviations too, and only the message tells which one ran out.
     if (item.code.startsWith('snippet-') || (item.code === 'derived-text-budget' && item.message.startsWith('Wrote a snippet use'))) failed(nodeAt(document, item.path ?? ''), item.code, item.message);
   }

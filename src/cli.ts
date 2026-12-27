@@ -33,6 +33,10 @@ if (requestedOutput && /\.pdf$/i.test(resolve(requestedOutput)) && !has('--pdf')
   console.error(`Refusing to write LaTeX to ${requestedOutput}. Add --pdf to build a PDF, or pass --output with a .tex name.`);
   process.exit(2);
 }
+if (has('--fail-on') && !flag('--fail-on')) {
+  console.error('--fail-on needs a threshold: normalized, degraded, or dropped.');
+  process.exit(2);
+}
 const failOn = flag('--fail-on') as PublishOptions['failOn'] ?? project?.publish.failOn;
 if (failOn !== undefined && !isFidelityThreshold(failOn)) {
   console.error(`Unknown fidelity threshold ${String(failOn)}. Use normalized, degraded, or dropped.`);

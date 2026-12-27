@@ -66,6 +66,9 @@ test('an unknown threshold is refused instead of ignored', () => {
     assert.deepEqual([result.status, result.stdout, result.stderr], [2, '', 'Unknown fidelity threshold degrade. Use normalized, degraded, or dropped.\n']);
   }
   assert.throws(() => renderCarve('A', { failOn: 'degrade' }), /Unknown fidelity threshold degrade/);
+  for (const failOn of ['', false, null]) assert.throws(() => renderCarve('A', { failOn }), /Unknown fidelity threshold/);
+  const missing = run(join(root, 'one.crv'), '--fail-on');
+  assert.deepEqual([missing.status, missing.stdout, missing.stderr], [2, '', '--fail-on needs a threshold: normalized, degraded, or dropped.\n']);
 });
 
 test('a failed threshold does not cut off piped output', async () => {
@@ -103,4 +106,10 @@ test('every diagram language that prints as source is reported', () => {
     assert.deepEqual(codes(renderCarve(`\`\`\`${language}\nx\n\`\`\`\n`)), ['diagram-source-degraded'], language);
   }
   assert.deepEqual(codes(renderCarve('```js\nx\n```\n')), []);
+});
+
+test('a failed snippet in a footnote is reported only when the footnote prints', () => {
+  const note = '[^n]: See {{ $missing }}.\n';
+  assert.deepEqual(codes(renderCarve(`Hello.\n\n${note}`, { strict: true })), []);
+  assert.deepEqual(codes(renderCarve(`Hello[^n].\n\n${note}`)), ['snippet-unresolved']);
 });
