@@ -694,18 +694,21 @@ function withSpanMarkers(rows: AstNode[]): AstNode[] {
       added += count;
       for (let index = 0; index < count && added <= MAX_SPAN_CELLS; index += 1) cells.push({ type: 'table_cell', children: [], ...(span && { span }) });
     };
+    const pass = (column: number) => {
+      const held = above[column];
+      if (held && (held.rows -= 1) === 0) above[column] = undefined;
+      return held;
+    };
     const cover = () => {
-      for (let held = above[cells.length]; held && added <= MAX_SPAN_CELLS; held = above[cells.length]) {
-        held.rows -= 1;
-        if (held.rows === 0) above[cells.length] = undefined;
-        fill(held.width, 'rowspan');
-      }
+      for (let held = pass(cells.length); held && added <= MAX_SPAN_CELLS; held = pass(cells.length)) fill(held.width, 'rowspan');
     };
     for (const cell of row.children ?? []) {
       cover();
       const column = cells.length; const width = Math.min(MAX_COLSPAN, Number(cell.colspan ?? 1));
       cells.push(cell);
       fill(width - 1, 'colspan');
+      // A span from above that this cell lies over ends no later for it.
+      for (let next = column + 1; next < cells.length; next += 1) pass(next);
       if (Number(cell.rowspan ?? 1) > 1) started[column] = { rows: Number(cell.rowspan) - 1, width };
     }
     while (cells.length < above.length && added <= MAX_SPAN_CELLS) { if (above[cells.length]) cover(); else fill(1); }

@@ -31,6 +31,7 @@ test('an imported span goes on past a short row and beside a later span', () => 
   assert.deepEqual(span('|a|b|c|\n|d|\n|e|f|\n', [0, 2, { rowspan: 3 }]), ['a & b & \\multirow{3}{*}{c} \\\\', 'd &  &  \\\\', 'e & f &  \\\\']);
   assert.deepEqual(span('|a|b|\n|c|d|\n|e|\n|f|g|\n', [0, 0, { rowspan: 4 }], [1, 0, { rowspan: 2 }]),
     ['\\multirow{4}{*}{a} & b \\\\', ' & \\multirow{2}{*}{c} & d \\\\', ' &  & e \\\\', ' & f & g \\\\']);
+  assert.deepEqual(span('|a|b|c|\n|d|e|\n|f|g|h|\n', [0, 1, { rowspan: 2 }], [1, 0, { colspan: 2 }]).at(-1), 'f & g & h \\\\', 'overlapping spans');
   assert.deepEqual(span('|a|b|\n|c|\n', [0, 0, { colspan: 2, rowspan: 2 }]), ['\\multicolumn{2}{l}{\\multirow{2}{*}{a}} & b \\\\', ' &  & c \\\\']);
 });
 
