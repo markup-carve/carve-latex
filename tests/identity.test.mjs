@@ -28,7 +28,7 @@ test('a shared note first used where TeX loses it prints after the block', () =>
   for (const [source, end] of [
     ['![a](a.png)\n^ Cap[^x]\n\nLater[^x].\n', '\\end{figure}'],
     ['|= H[^x] |\n| 1 |\n\nLater[^x].\n', '\\end{longtable}'],
-    ['# Head[^x]\n\nLater[^x].\n', '\\section{Head\\textsuperscript{\\ref{fn:x}}}\\label{Head}'],
+    ['# Head[^x]\n\nLater[^x].\n', '\\section[{Head}]{Head\\textsuperscript{\\ref{fn:x}}}\\label{Head}'],
     [':: Term[^x]\n: Body\n\nLater[^x].\n', '\\item[Term\\textsuperscript{\\ref{fn:x}}]\\leavevmode'],
     ['A{^b[^x]^}\n\nLater[^x].\n', 'A\\textsuperscript{b\\textsuperscript{\\ref{fn:x}}}'],
     ['A[^y].\n\n[^y]: To [^x] and [^x].\n', '\\ref{fn:x}}.}'],
@@ -37,6 +37,13 @@ test('a shared note first used where TeX loses it prints after the block', () =>
     assert.ok(value.includes(`${end}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:x}shared}`), value);
     assert.equal(count(value, 'shared'), 1);
   }
+});
+
+test('a footnote in a heading stays out of the table of contents', () => {
+  assert.equal(tex('= Head^[note]\n').value.trim(), '\\section[{Head}]{Head\\footnote{note}}\\label{Head}');
+  assert.equal(tex('= Head^[note]\n', { numberedHeadings: false }).value.trim(), '\\section*{Head\\footnote{note}}\\label{Head}');
+  assert.equal(tex('= Head\n').value.trim(), '\\section{Head}\\label{Head}');
+  assert.deepEqual(codes(tex('= Head `x`{=latex}^[note]\n')), ['raw-latex-disabled']);
 });
 
 test('notes of one block print in the order of their numbers', () => {
@@ -76,6 +83,14 @@ test('the first definition of a footnote wins and a later one is reported', () =
   assert.deepEqual(result.report.diagnostics.map((item) => [item.code, item.fidelity, item.source.line]), [['duplicate-footnote-definition', 'dropped', 5]]);
 });
 
+test('two definitions at one position without a file name are told apart by their content', () => {
+  const joined = (...sources) => renderAst({ type: 'document', children: sources.flatMap((source) => parseCarve(source).children) }, { standalone: false });
+  const result = joined('A[^x].\n\n[^x]: Old\n', 'B[^x].\n\n[^x]: New\n');
+  assert.deepEqual(codes(result), ['duplicate-footnote-definition']);
+  assert.match(result.value, /Old/); assert.doesNotMatch(result.value, /New/);
+  assert.deepEqual(codes(joined('A[^x].\n\n[^x]: Old\n', 'A[^x].\n\n[^x]: Old\n')), []);
+});
+
 test('an included file keeps its own note for a name another file uses', () => {
   const root = mkdtempSync(join(tmpdir(), 'carve-latex-notes-'));
   writeFileSync(join(root, 'one.crv'), 'Main[^n].\n\n{{ a.crv }}\n\n[^n]: main note\n');
@@ -92,6 +107,16 @@ test('ids that differ in characters a label cannot hold keep separate labels', (
   const { value } = tex('= A😄\n\n= A😶\n\n= A\n\n[one](#A😄) [two](#A😶) </#A😶> </#A>\n');
   assert.deepEqual([...value.matchAll(/\\label\{([^}]*)\}/g)].map((match) => match[1]), ['A-2', 'A-3', 'A']);
   assert.match(value, /\\hyperref\[A-2\]\{one\} \\hyperref\[A-3\]\{two\} \\cref\{A-3\} \\cref\{A\}/);
+});
+
+test('abbreviations that differ in characters a glossary key cannot hold keep separate entries', () => {
+  const keys = ['C++', 'C#', 'C'];
+  const { value } = renderAst({ type: 'document', children: [
+    ...keys.map((key) => ({ type: 'abbreviation_def', namespace: 'abbr', key, expansion: `about ${key}` })),
+    { type: 'paragraph', children: keys.map((key) => ({ type: 'abbreviation', namespace: 'abbr', key, expansion: `about ${key}` })) },
+  ] }, { glossaries: true });
+  assert.ok(value.includes('\\gls{C-2}\\gls{C-3}\\gls{C}'), value);
+  assert.deepEqual(value.match(/\\newacronym.*/g), ['\\newacronym{C-2}{C++}{about C++}', '\\newacronym{C-3}{C\\#}{about C\\#}', '\\newacronym{C}{C}{about C}']);
 });
 
 test('a link to an unknown id does not take the label of a similar one', () => {
@@ -154,6 +179,23 @@ test('supplied records are told apart from comments, and a lone star is no key',
   assert.doesNotMatch(tex(':cite[*]', { bibliography: ['r.bib'] }).value, /\{\*\}/);
   assert.deepEqual(codes(renderCarve(':cite[k]', { generatedBibliography: '@comment{k, no record}' })), ['citation-unresolved']);
   assert.deepEqual(codes(renderCarve(':cite[k]', { generatedBibliography: '@misc(k, title={Real})' })), []);
+});
+
+test('chapters keep apart ids of characters a label cannot hold', () => {
+  const root = mkdtempSync(join(tmpdir(), 'carve-latex-ids-')); const source = '= 😃\n\n[here](#😃)\n';
+  writeFileSync(join(root, 'one.crv'), source); writeFileSync(join(root, 'two.crv'), source);
+  writeFileSync(join(root, 'book.yml'), 'version: 1\nchapters: [one.crv, two.crv]\n');
+  const { value } = renderAst(readProject(join(root, 'book.yml')).document, { standalone: false });
+  const labels = [...value.matchAll(/\\label\{([^}]*)\}/g)].map((match) => match[1]); const links = [...value.matchAll(/\\hyperref\[([^\]]*)\]/g)].map((match) => match[1]);
+  assert.equal(new Set(labels).size, 2); assert.deepEqual(links, labels);
+});
+
+test('a citation key of special characters does not take the entry of another key', () => {
+  const real = (id) => cslToBiblatex({ id, title: `Real ${id}` });
+  assert.deepEqual(codes(renderCarve(':cite[*]', { generatedBibliography: real('untitled') })), ['citation-unresolved']);
+  const result = renderCarve(':cite[*] :cite[~] :cite[untitled]', { generatedBibliography: ['*', '~', 'untitled'].map(real).join('\n\n') });
+  assert.match(result.value, /\\autocite\{key-2a\} \\autocite\{key-7e\} \\autocite\{untitled\}/);
+  assert.deepEqual(codes(result), []);
 });
 
 test('only a record at the top level of a supplied bibliography counts as supplied', () => {

@@ -36,6 +36,11 @@ test('a footnote in a caption stays out of the list of figures', () => {
   assert.match(tex('![a](a.png)\n^ {=[long text^[note]]{.some}=}\n').value, /\\caption\[\{\\hl\{long text\}\}\]\{\\hl\{\\mbox\{/);
 });
 
+test('struck and underlined text in a highlight sits in a box', () => {
+  assert.equal(tex('{=a {-b-} {_c_} {+d+} /{-e-}/=}\n').value.trim(), '\\hl{a \\mbox{\\sout{b}} \\mbox{\\uline{c}} \\mbox{\\uline{d}} \\mbox{\\emph{\\sout{e}}}}');
+  assert.match(tex('![a](a.png)\n^ {={-old-}=}\n').value, /\\caption\{\\hl\{\\mbox\{\\sout\{old\}\}\}\}/);
+});
+
 test('an unresolved footnote reference is escaped', () => {
   assert.doesNotMatch(tex('a[^missing]\n').value, /\[\^/);
 });

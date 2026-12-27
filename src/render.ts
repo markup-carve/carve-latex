@@ -2,6 +2,7 @@ import { decodeTree, writeWithDiagnostics } from '@markup-carve/carve';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { insideAssetRoots } from './asset-roots.js';
 import { fragment, nodeId, walk } from './chapters.js';
 import { bibField, bibVerbatim, citationKey, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
@@ -31,6 +32,8 @@ type Context = {
   /** The CSL JSON resources, undefined where a file cannot be read. */
   csl: Array<{ file: string; items?: unknown; ids: string[] }>;
   abbreviations: Map<string, AstNode>;
+  /** The glossary key of each abbreviation. */
+  glossaryKey: (abbreviation: string) => string;
   path: string[];
   /** Labels of the ids that links in the document point at. */
   linked: Set<string>;
@@ -78,9 +81,10 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const { ids, targets, noteReferences } = survey(document);
   const label = allocateLabels(ids);
   let names: Set<string> | undefined;
+  const abbreviations = collect(document, 'abbreviation_def', 'key');
   const context: Context = { options, diagnostics: [], notes: collectNotes(document, noteReferences, repeatedNotes), label,
     citations: new Map(), csl: readCsl(options), citationNames: () => (names ??= citationNames(document, context)), suppliedNames: suppliedKeys(options.generatedBibliography ?? ''), citationDefinitions: citationDefinitions(document),
-    abbreviations: collect(document, 'abbreviation_def', 'key'), path: [],
+    abbreviations, glossaryKey: allocateLabels(new Set(abbreviations.keys())), path: [],
     linked: new Set([...targets].filter((target) => ids.has(target)).map((target) => label(target))), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
   for (const node of repeatedNotes) diagnostic(context, node, 'duplicate-footnote-definition', `Footnote ${String(node.key)} is already defined, so this definition is not printed.`, 'dropped');
@@ -155,9 +159,10 @@ function collectNotes(document: AstNode, references: AstNode[], repeated: AstNod
     if (node.type !== 'footnote' || typeof node.key !== 'string') return;
     const known = notes.definitions.get(noteKey(node));
     if (known) {
-      // A file included twice brings the same definition again.
-      const at = (note: AstNode): unknown => (note.pos as { startOffset?: number } | undefined)?.startOffset;
-      if (at(known) === undefined || at(known) !== at(node)) repeated.push(node);
+      // A file included twice brings the same definition again. Without a file name only the content can tell.
+      const at = (note: AstNode) => note.pos as { startOffset?: number; file?: string } | undefined;
+      const same = at(known)?.startOffset !== undefined && at(known)?.startOffset === at(node)?.startOffset;
+      if (!same || (at(node)?.file === undefined && !isDeepStrictEqual(known, node))) repeated.push(node);
       return;
     }
     notes.definitions.set(noteKey(node), node);
@@ -410,7 +415,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'symbol': return escapeLatex(`:${String(node.name ?? '')}:`);
     case 'abbreviation': {
       const abbr = String(node.key ?? '');
-      return context.options.glossaries && context.abbreviations.has(abbr) ? `\\gls{${safeLabel(abbr)}}` : `\\textsc{${escapeLatex(abbr)}}`;
+      return context.options.glossaries && context.abbreviations.has(abbr) ? `\\gls{${context.glossaryKey(abbr)}}` : `\\textsc{${escapeLatex(abbr)}}`;
     }
     case 'span': return content();
     case 'inline_extension': return inlineExtension(node, context);
@@ -424,10 +429,12 @@ function renderInline(node: AstNode, context: Context): string {
   }
 }
 
-// soul reads \hl's argument letter by letter and breaks a link or a note mark apart, unless a box holds it.
+const UNBREAKABLE = new Set(['link', 'autolink', 'underline', 'insert', 'strike', 'delete']);
+
+// soul reads \hl's argument letter by letter and breaks a link, a line from ulem or a note mark apart, unless a box holds it.
 function highlightable(nodes: AstNode[], context: Context): string {
-  const holdsLink = (item: AstNode): boolean => item.type === 'link' || item.type === 'autolink' || (item.children ?? []).some(holdsLink);
-  return nodes.map((child) => { const value = renderChildren([child], context); return holdsLink(child) || (!context.notes.silent && hasFootnote(child)) ? `\\mbox{${value}}` : value; }).join('');
+  const holdsUnbreakable = (item: AstNode): boolean => UNBREAKABLE.has(item.type) || (item.children ?? []).some(holdsUnbreakable);
+  return nodes.map((child) => { const value = renderChildren([child], context); return holdsUnbreakable(child) || (!context.notes.silent && hasFootnote(child)) ? `\\mbox{${value}}` : value; }).join('');
 }
 
 function link(node: AstNode, context: Context): string {
@@ -522,8 +529,18 @@ function heading(node: AstNode, context: Context): string {
   const star = context.options.numberedHeadings ? '' : '*';
   const id = nodeId(node);
   const label = id ? `\\label{${context.label(id)}}` : '';
-  const inner = movingInlines(node.children ?? [], context);
-  return `\\${name}${star}{${inner.text}}${label}${inner.labels}`;
+  const nodes = node.children ?? []; const before = context.notes.references;
+  const inner = movingInlines(nodes, context);
+  // A starred heading takes no short text and prints nowhere else.
+  const short = !star && context.notes.references > before ? `[{${withoutNotes(nodes, context)}}]` : '';
+  return `\\${name}${star}${short}{${inner.text}}${label}${inner.labels}`;
+}
+
+/** The text of a heading for the table of contents, bookmarks and running heads, where a footnote stops the build. */
+function withoutNotes(nodes: AstNode[], context: Context): string {
+  const { notes, diagnostics } = context; const outer = notes.silent; const reported = diagnostics.length;
+  notes.silent = true;
+  try { return movingInlines(nodes, context).text; } finally { notes.silent = outer; diagnostics.length = reported; }
 }
 
 // LaTeX stops with "Too deeply nested" past six nested lists, or four of one
@@ -1238,7 +1255,7 @@ function prepareBibliography(context: Context): void {
 
 function prepareGlossary(context: Context): void {
   if (!context.options.glossaries || context.abbreviations.size === 0) return;
-  context.options.generatedGlossary = [...context.abbreviations].map(([abbr, node]) => `\\newacronym{${safeLabel(abbr)}}{${escapeLatex(abbr)}}{${escapeLatex(String(node.expansion ?? ''))}}`).join('\n');
+  context.options.generatedGlossary = [...context.abbreviations].map(([abbr, node]) => `\\newacronym{${context.glossaryKey(abbr)}}{${escapeLatex(abbr)}}{${escapeLatex(String(node.expansion ?? ''))}}`).join('\n');
 }
 
 function diagnostic(context: Context, node: AstNode, code: string, message: string, fidelity: PublishingDiagnostic['fidelity']): void {
