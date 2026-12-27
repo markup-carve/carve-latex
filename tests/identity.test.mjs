@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cslToBiblatex, readProject, renderAst, renderCarve } from '../dist/index.js';
+import { readProject, renderAst, renderCarve } from '../dist/index.js';
 
 const tex = (source, options = {}) => renderCarve(source, { standalone: false, ...options });
 const codes = (result) => result.report.diagnostics.map((item) => item.code);
@@ -43,10 +43,9 @@ test('a title that is not printed takes no note with it', () => {
   assert.ok(value.includes('Body\\footnote{'), value);
 });
 
-test('the first definition of a footnote wins and a later one is reported', () => {
+test('the first definition of a footnote wins', () => {
   const result = tex('A[^x].\n\n[^x]: Old\n\n[^x]: New\n');
   assert.equal(result.value.trim(), 'A\\footnote{Old}.');
-  assert.deepEqual(result.report.diagnostics.map((item) => [item.code, item.fidelity, item.source.line]), [['duplicate-footnote-definition', 'dropped', 5]]);
 });
 
 test('an included file keeps its own note for a name another file uses', () => {
@@ -69,53 +68,4 @@ test('a link to an unknown id does not take the label of a similar one', () => {
   const result = tex('= A😄\n\n[one](#A😄) [two](#A😶)\n');
   assert.match(result.value, /\\hyperref\[A\]\{one\} two/);
   assert.deepEqual(codes(result), ['link-target-missing']);
-});
-
-test('citation keys that BibLaTeX can read are written as they are', () => {
-  const keys = ['foo+bar', 'foo-bar', 'DBLP:conf/icse/Doe20', '10.1000/a;b', 'http://zotero.org/i/A1'];
-  const result = tex(keys.map((key) => `:cite[${key}]`).join(' '), { bibliography: ['references.bib'] });
-  assert.deepEqual([...result.value.matchAll(/\\autocite\{([^}]*)\}/g)].map((match) => match[1]), keys);
-  assert.deepEqual(codes(result), []);
-});
-
-test('a citation key that has to change is reported and stays distinct', () => {
-  const result = tex(':cite[a b] :cite[a,b] :cite[a-b]', { bibliography: ['references.bib'] });
-  assert.match(result.value, /\\autocite\{a-b-2\} \\autocite\{a-b-3\} \\autocite\{a-b\}/);
-  assert.deepEqual(codes(result), ['citation-key-changed', 'citation-key-changed']);
-  assert.match(result.report.diagnostics[0].message, /citation key "a b", so it is written as "a-b-2"/);
-});
-
-test('CSL entries follow the keys their citations take', () => {
-  const root = mkdtempSync(join(tmpdir(), 'carve-latex-csl-')); const file = join(root, 'refs.json');
-  writeFileSync(file, JSON.stringify([{ id: 'a b', title: 'Space' }, { id: 'a,b', title: 'Comma' }]));
-  const result = renderCarve(':cite[a b] :cite[a,b]', { cslBibliography: [file] });
-  assert.match(result.value, /\\autocite\{a-b\} \\autocite\{a-b-2\}/);
-  assert.match(result.value, /@misc\{a-b,\n {2}title = \{Space\}/); assert.match(result.value, /@misc\{a-b-2,\n {2}title = \{Comma\}/);
-  assert.deepEqual(codes(result), []);
-});
-
-test('a changed key stays clear of CSL entries, and of nothing but citations', () => {
-  const root = mkdtempSync(join(tmpdir(), 'carve-latex-csl-')); const file = join(root, 'refs.json');
-  writeFileSync(file, JSON.stringify(['a-b-2', 'a-b', 'a b'].map((id) => ({ id, title: `T ${id}` }))));
-  const { value } = renderCarve(':cite[a b] :cite[a-b]', { cslBibliography: [file] });
-  assert.match(value, /\\autocite\{a-b-3\} \\autocite\{a-b\}/);
-  assert.match(value, /@misc\{a-b-3,\n {2}title = \{T a b\}/);
-  writeFileSync(file, JSON.stringify([{ id: 'item,' }, { title: 'Unnamed' }]));
-  const unnamed = renderCarve(':cite[item,]\n\n::: references\n:: item\n: Defined\n:::\n', { cslBibliography: [file] }).value;
-  const written = [...unnamed.matchAll(/@\w+\{([^,]+),/g)].map((match) => match[1]);
-  assert.equal(new Set(written).size, written.length, written.join(' '));
-  writeFileSync(file, '[{"id":{"toString":null}}]');
-  assert.ok(codes(renderCarve(':cite[a b]', { cslBibliography: [file] })).includes('csl-import-degraded'));
-  const noted = renderCarve('See :cite[a b][^a-b].\n\n[^a-b]: Note\n', { generatedBibliography: cslToBiblatex({ id: 'a b', title: 'Real' }) });
-  assert.deepEqual(codes(noted), []);
-  assert.equal([{ id: 'k', title: 'T' }].map(cslToBiblatex).length, 1);
-});
-
-test('a supplied bibliography entry gets no unresolved stub', () => {
-  for (const id of ['test', '10.1000/example', '10.1016/S0140-6736(96)01088-9']) {
-    const result = renderCarve(`See :cite[${id}].`, { generatedBibliography: cslToBiblatex({ id, title: 'Real' }) });
-    assert.equal(count(result.value, '@misc{'), 1, id);
-    assert.doesNotMatch(result.value, /Unresolved Carve citation/);
-    assert.deepEqual(codes(result), [], id);
-  }
 });

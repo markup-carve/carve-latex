@@ -1,22 +1,14 @@
 import type { ExtensionDefinition } from '@markup-carve/carve';
 import type { PublishOptions } from './types.js';
-import { bibField, bibVerbatim, citationKey } from './escape.js';
+import { bibField, bibVerbatim, safeLabel } from './escape.js';
 
 type CslName = { family?: string; given?: string; literal?: string };
 type CslItem = { id?: string; DOI?: string; URL?: string; type?: string; title?: string; author?: CslName[]; issued?: { 'date-parts'?: number[][] }; 'container-title'?: string; publisher?: string };
 
-export function cslToBiblatex(input: unknown): string { return cslEntries(input, citationKey); }
-
-/** The ids of CSL JSON items, as `cslEntries` names them. */
-export function cslIds(input: unknown): string[] {
-  return (Array.isArray(input) ? input as CslItem[] : [input as CslItem]).map((item, index) => String(item.id ?? item.DOI ?? `item-${index + 1}`));
-}
-
-export function cslEntries(input: unknown, keyOf: (id: string) => string): string {
+export function cslToBiblatex(input: unknown): string {
   const items = Array.isArray(input) ? input as CslItem[] : [input as CslItem];
-  const ids = cslIds(items);
   return items.map((item, index) => {
-    const key = keyOf(ids[index]!);
+    const key = safeLabel(String(item.id ?? item.DOI ?? `item-${index + 1}`));
     const types: Record<string, string> = { 'article-journal': 'article', book: 'book', chapter: 'incollection', paper: 'inproceedings', thesis: 'thesis', report: 'report', webpage: 'online' };
     const author = item.author?.map((name) => name.literal ?? [name.family, name.given].filter(Boolean).join(', ')).join(' and ');
     const year = item.issued?.['date-parts']?.[0]?.[0];
