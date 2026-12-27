@@ -611,7 +611,7 @@ function table(node: AstNode, context: Context): string {
   const groups = (node.children ?? []).filter((group) => group.type === 'table_head' || group.type === 'table_body' || group.type === 'table_foot');
   const rows = groups.flatMap((group) => withSpanMarkers((group.children ?? []).filter((row) => row.type === 'table_row')));
   const columns = Math.max(1, ...rows.map((row) => (row.children ?? []).length));
-  const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.resolvedValign ?? column.valign }));
+  const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.valign ?? column.resolvedValign }));
   const headRows = groups.filter((group) => group.type === 'table_head').reduce((count, group) => count + (group.children ?? []).filter((row) => row.type === 'table_row').length, 0);
   // CARVE-P12-040: only a head-row header cell, or an aligned placeholder in a
   // head row, sets its own physical column's default; a body cell's symbols stay local.
@@ -619,6 +619,7 @@ function table(node: AstNode, context: Context): string {
   rows.slice(0, headRows).forEach((row) => (row.children ?? []).forEach((cell, index) => {
     const align = alignmentName(cell.align);
     if (align && index < columns && (cell.header === true || cell.span !== undefined)) alignmentNames[index] = align;
+    if (cell.valign !== undefined && columnsMetadata[index] && (cell.header === true || cell.span !== undefined)) columnsMetadata[index]!.valign = cell.valign;
   }));
   const columnSpecs = alignmentNames.map((name, index) => columnSpec(name, columnsMetadata[index]));
   const spans = resolveSpans(rows);
@@ -678,7 +679,10 @@ type SpanSlot = { rowspan: number; colspan: number; covered?: 'row' | 'column' }
  * cell stands at its own column.
  */
 function withSpanMarkers(rows: AstNode[]): AstNode[] {
-  if (!rows.some((row) => (row.children ?? []).some((cell) => Number(cell.colspan ?? 1) > 1 || Number(cell.rowspan ?? 1) > 1))) return rows;
+  let covered = 0;
+  rows.forEach((row, index) => { for (const cell of row.children ?? []) covered += Math.max(1, Number(cell.colspan ?? 1)) * Math.min(rows.length - index, Math.max(1, Number(cell.rowspan ?? 1))) - 1; });
+  // Every covered slot becomes a cell, so counts far beyond a printable table stay unexpanded.
+  if (covered === 0 || covered > 100_000) return rows;
   const filler = (count: number, span?: 'rowspan' | 'colspan'): AstNode[] => Array.from({ length: count }, () => ({ type: 'table_cell', children: [], ...(span && { span }) }));
   // Spans from above by first column. The first row below decides whether markers spell the span or its count does.
   const above: Array<{ rows: number; width: number; counted: boolean; spelled?: boolean } | undefined> = [];
@@ -686,6 +690,13 @@ function withSpanMarkers(rows: AstNode[]): AstNode[] {
     const authored = row.children ?? [];
     const cells: AstNode[] = [];
     const started: typeof above = [];
+    /** Whether the row has one marker per block from above here, not one per column. */
+    const markedOnce = (held: { width: number }, column: number, index: number): boolean => {
+      let markers = 1, blocks = 1;
+      while (authored[index + markers]?.span === 'rowspan') markers += 1;
+      for (let at = column + held.width; above[at]; at += above[at]!.width) blocks += 1;
+      return authored[index + 1]?.span !== 'colspan' && markers <= blocks;
+    };
     /** Fills the slots covered from above; returns how many more slots `next` covers without markers of their own. */
     const cover = (next?: AstNode, index = 0): number => {
       for (let held = above[cells.length]; held; held = above[cells.length]) {
@@ -693,8 +704,7 @@ function withSpanMarkers(rows: AstNode[]): AstNode[] {
         held.spelled ??= next?.span === 'rowspan';
         held.rows -= 1;
         if (held.rows === 0 || (held.spelled && next?.span !== 'rowspan')) above[column] = undefined;
-        // Markers may spell the other columns too, unless the width came from a count.
-        if (held.spelled) return next?.span === 'rowspan' && (held.counted || authored[index + 1]?.span === undefined) ? held.width - 1 : 0;
+        if (held.spelled) return next?.span === 'rowspan' && (held.counted || markedOnce(held, column, index)) ? held.width - 1 : 0;
         cells.push(...filler(held.width, 'rowspan'));
       }
       return 0;

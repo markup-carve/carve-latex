@@ -37,8 +37,23 @@ test('an imported span goes on past a short row, a later marker and a merged blo
     ['\\multicolumn{2}{l}{\\multirow{2}{*}{a}} & \\multirow{3}{*}{b} & c \\\\', ' &  &  & d \\\\', '\\multicolumn{2}{l}{x} &  & e \\\\']);
 });
 
+test('a merged cell with a marked width leaves the marker beside it to its neighbor', () => {
+  const tree = parseCarve('|a|<|b|c|\n|^|^|d|\n|x|^|e|\n'); const rows = tree.children[0].children[0].children; const marker = { span: 'rowspan', children: [] };
+  for (const [row, column, counts] of [[0, 0, { rowspan: 2 }], [0, 2, { rowspan: 3 }], [1, 0, marker], [1, 1, marker], [2, 0, { colspan: 2 }], [2, 1, marker]]) Object.assign(rows[row].children[column], counts);
+  assert.ok(tex(readAst(tree)).includes('\\multicolumn{2}{l}{\\multirow{2}{*}{a}} & \\multirow{3}{*}{b} & c \\\\\n &  &  & d \\\\\n\\multicolumn{2}{l}{x} &  & e \\\\'), tex(readAst(tree)));
+});
+
+test('counts far beyond a printable table do not grow into cells', () => {
+  const tree = parseCarve('|a|\n'.repeat(500));
+  Object.assign(tree.children[0].children[0].children[0].children[0], { colspan: 1000, rowspan: 500 });
+  assert.ok(tex(readAst(tree)).length < 20_000);
+});
+
 test('a head cell sets the vertical alignment of its column', () => {
   const { value } = renderCarve('{widths="30,70" valigns="top,top"}\n|= A |={?v} B |\n| a | b |\n', { standalone: false });
   assert.match(value, /\\begin\{longtable\}\{>\{\\raggedright\\arraybackslash\}p\{0\.3\\linewidth\}>\{\\raggedright\\arraybackslash\}b\{0\.7\\linewidth\}\}/);
   assert.doesNotMatch(value, /\\multicolumn/);
+  const changed = parseCarve('{widths="30,70" valigns="top,top"}\n|= A |= B |\n| a | b |\n');
+  changed.children[0].columns[1].valign = 'bottom';
+  assert.match(tex(readAst(changed)), /b\{0\.7\\linewidth\}/);
 });
