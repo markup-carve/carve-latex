@@ -14,10 +14,11 @@ import type { AstNode, PublishOptions, PublishingDiagnostic, RenderResult } from
 type Context = {
   options: Required<Pick<PublishOptions, 'documentClass' | 'paper' | 'margin' | 'numberedHeadings' | 'tableOfContents' | 'index' | 'glossaries'>> & PublishOptions;
   diagnostics: PublishingDiagnostic[];
-  footnotes: Map<string, AstNode>;
+  notes: Notes;
+  /** The LaTeX label of an id, made from `name` where the id itself should not show. */
+  label: (id: string, name?: string) => string;
   inFigure?: boolean;
   inTable?: boolean;
-  openFootnotes: Set<string>;
   citations: Map<string, string>;
   citationDefinitions: Map<string, AstNode>;
   abbreviations: Map<string, AstNode>;
@@ -29,6 +30,23 @@ type Context = {
   /** Set inside a heading, caption or term, where the id of an inline cannot carry its own label. */
   moving?: boolean;
   depth: { list: number; itemize: number; enumerate: number };
+};
+
+type Notes = {
+  /** Definitions by file and key, and by key alone for a reference its own file cannot resolve. */
+  definitions: Map<string, AstNode>;
+  /** Definitions with more than one reference, which print once and carry a label. */
+  shared: Set<AstNode>;
+  labels: Map<AstNode, string>;
+  /** Notes whose text prints after the block being rendered. */
+  held?: Array<{ note: AstNode; label: string }>;
+  /** Inline notes that got a label. */
+  inline: number;
+  /** Set where TeX loses the text of every footnote: inside another footnote or a box. */
+  boxed: boolean;
+  /** References rendered so far, and whether they print nothing, as in the short text of a caption. */
+  references: number;
+  silent: boolean;
 };
 
 // The braces keep a following `*` or `[` out of the command, and \leavevmode
@@ -46,10 +64,12 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const invalidFrontmatter: AstNode[] = [];
   const metadata = readMetadata(document, (node) => invalidFrontmatter.push(node));
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
-  const context: Context = { options, diagnostics: [], footnotes: collect(document, 'footnote', 'key'),
+  const { ids, targets, noteReferences } = survey(document);
+  const label = allocateLabels(ids);
+  const context: Context = { options, diagnostics: [], notes: collectNotes(document, noteReferences), label,
     citations: new Map(), citationDefinitions: citationDefinitions(document),
-    abbreviations: collect(document, 'abbreviation_def', 'key'), openFootnotes: new Set(), path: [],
-    linked: linkedLabels(document), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
+    abbreviations: collect(document, 'abbreviation_def', 'key'), path: [],
+    linked: new Set([...targets].filter((target) => ids.has(target)).map((target) => label(target))), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
   const body = settleLinks(renderChildren(document.children ?? [], context, true), context);
   prepareBibliography(context);
@@ -89,15 +109,53 @@ function isAnchor(node: AstNode): boolean {
   return node.type === 'include' && !node.caption && node.children?.length === 0;
 }
 
-/** The labels of every id that a link in the document names. */
-function linkedLabels(document: AstNode): Set<string> {
-  const ids = new Set<string>(); const targets = new Set<string>();
+/** The ids, link targets and footnote references of a document, read in one pass. */
+function survey(document: AstNode): { ids: Set<string>; targets: Set<string>; noteReferences: AstNode[] } {
+  const ids = new Set<string>(); const targets = new Set<string>(); const noteReferences: AstNode[] = [];
   walk(document, (node) => {
     const id = nodeId(node); const target = node.type === 'link' ? fragment(node.href) : undefined;
     if (id !== undefined) ids.add(id);
     if (target !== undefined) targets.add(target);
+    if (node.type === 'footnote_ref' || (node.type === 'xref' && node.namespace === 'footnote')) noteReferences.push(node);
   });
-  return new Set([...targets].filter((target) => ids.has(target)).map(safeLabel));
+  return { ids, targets, noteReferences };
+}
+
+/** One label per id. Ids that are labels as written keep their name, and an id that would take the same one gets a number. */
+function allocateLabels(ids: Set<string>): Context['label'] {
+  const labels = new Map<string, string>(); const taken = new Set<string>(); const next = new Map<string, number>();
+  const claim = (id: string, base: string): string => {
+    let label = base; let number = next.get(base) ?? 2;
+    while (taken.has(label)) { label = `${base}-${number}`; number += 1; }
+    next.set(base, number); taken.add(label); labels.set(id, label);
+    return label;
+  };
+  for (const id of ids) if (safeLabel(id) === id) claim(id, id);
+  return (id, name = id) => labels.get(id) ?? claim(id, safeLabel(name));
+}
+
+/** A footnote key belongs to the file that writes it, so two included files may each define `[^n]`. */
+function noteKey(node: AstNode): string { return `${String((node.pos as { file?: string } | undefined)?.file ?? '')}\0${String(node.key ?? '')}`; }
+
+function collectNotes(document: AstNode, references: AstNode[]): Notes {
+  const notes: Notes = { definitions: new Map(), shared: new Set(), labels: new Map(), boxed: false, inline: 0, references: 0, silent: false };
+  visit(document, (node) => {
+    if (node.type !== 'footnote' || typeof node.key !== 'string') return;
+    if (notes.definitions.has(noteKey(node))) return;
+    notes.definitions.set(noteKey(node), node);
+    if (!notes.definitions.has(node.key)) notes.definitions.set(node.key, node);
+  });
+  const seen = new Set<AstNode>();
+  for (const node of references) {
+    const definition = noteDefinition(node, notes);
+    if (definition && seen.has(definition)) notes.shared.add(definition);
+    if (definition) seen.add(definition);
+  }
+  return notes;
+}
+
+function noteDefinition(node: AstNode, notes: Notes): AstNode | undefined {
+  return notes.definitions.get(noteKey(node)) ?? notes.definitions.get(String(node.key ?? ''));
 }
 
 // The first of several equal ids is the target, as in a browser. A link whose
@@ -121,8 +179,8 @@ function missingTarget(node: AstNode, context: Context): void {
 /** Puts the label a link needs in front of a node that does not write one itself. */
 function anchored(node: AstNode, value: string, context: Context): string {
   const id = nodeId(node);
-  if (!id || context.moving || !value || !context.linked.has(safeLabel(id)) || value.includes(`\\label{${safeLabel(id)}}`)) return value;
-  return `\\phantomsection\\label{${safeLabel(id)}}${value}`;
+  if (!id || context.moving || !value || !context.linked.has(context.label(id)) || value.includes(`\\label{${context.label(id)}}`)) return value;
+  return `\\phantomsection\\label{${context.label(id)}}${value}`;
 }
 
 /** Renders inlines of a heading, caption or term, and the labels of the linked ids in them. */
@@ -130,7 +188,7 @@ function movingInlines(nodes: AstNode[], context: Context, render: (nodes: AstNo
   const outer = context.moving; context.moving = true;
   try {
     const labels = new Set<string>();
-    if (!outer) walk(nodes, (node) => { const id = nodeId(node); if (id && context.linked.has(safeLabel(id))) labels.add(`\\label{${safeLabel(id)}}`); });
+    if (!outer) walk(nodes, (node) => { const id = nodeId(node); if (id && context.linked.has(context.label(id))) labels.add(`\\label{${context.label(id)}}`); });
     return { text: render(nodes), labels: [...labels].join('') };
   } finally { if (outer === undefined) delete context.moving; else context.moving = outer; }
 }
@@ -158,7 +216,7 @@ function defaults(options: PublishOptions): Context['options'] {
 
 function collect(document: AstNode, type: string, key: string): Map<string, AstNode> {
   const values = new Map<string, AstNode>();
-  visit(document, (node) => { if (node.type === type && typeof node[key] === 'string') values.set(String(node[key]), node); });
+  visit(document, (node) => { if (node.type === type && typeof node[key] === 'string' && !values.has(node[key])) values.set(String(node[key]), node); });
   return values;
 }
 
@@ -246,14 +304,15 @@ function renderChildren(nodes: AstNode[], context: Context, blocks = false): str
   return blocks ? `${rendered.join('\n\n')}\n` : rendered.join('');
 }
 
-function renderBlock(node: AstNode, context: Context): string {
+function renderBlock(block: AstNode, context: Context): string {
+  const node = withImageWidth(block);
   // 0.2 has no figure node: a caption belongs to the block it describes (C2-A
   // caption slots on paragraph, block_quote, code_block, table and include).
-  if (node.caption && node.type !== 'table' && node.type !== 'figure_group' && !context.inFigure) return figure(node, context);
+  if (node.caption && node.type !== 'table' && node.type !== 'figure_group' && !context.inFigure) return withHeldNotes(context, () => figure(node, context));
   switch (node.type) {
     case 'document': return renderChildren(node.children ?? [], context, true);
     case 'frontmatter': case 'footnote': case 'link_reference_definition': case 'abbreviation_def': case 'citation_definition': case 'snippet_definition': return '';
-    case 'heading': return heading(node, context);
+    case 'heading': return withHeldNotes(context, () => heading(node, context));
     case 'paragraph': case 'cell_paragraph': return renderChildren(node.children ?? [], context);
     case 'include': if (!node.children) return unresolvedInclude(node, context); return renderChildren(node.children, context, true);
     case 'section': return renderChildren(node.children ?? [], context, true);
@@ -261,13 +320,13 @@ function renderBlock(node: AstNode, context: Context): string {
     case 'list': return list(node, context);
     case 'definition_list': return definitionList(node, context);
     case 'code_block': return codeBlock(node, context);
-    case 'table': return table(node, context);
+    case 'table': return withHeldNotes(context, () => table(node, context));
     case 'image': return `\\begin{center}${imageCommand(node, context)}\\end{center}`;
     case 'list_item': return `\\item ${listContent(node, context)}`;
     case 'definition_term': return renderChildren(node.children ?? [], context);
     case 'definition_description': return renderChildren(node.children ?? [], context, true);
     case 'table_row': case 'table_cell': return renderChildren(node.children ?? [], context);
-    case 'figure_group': return figureGroup(node, context);
+    case 'figure_group': return withHeldNotes(context, () => figureGroup(node, context));
     case 'admonition': return admonition(node, context);
     case 'div': return div(node, context);
     case 'line_block': return nested('verse', node, context, () => (node.children ?? []).filter((line) => line.type === 'line').map((line) => renderLine(line, context) || '\\leavevmode').join('\\\\{}\n'));
@@ -287,19 +346,20 @@ function renderBlock(node: AstNode, context: Context): string {
 
 function renderInline(node: AstNode, context: Context): string {
   const content = () => renderChildren(node.children ?? [], context);
+  const boxed = (render: () => string) => withHeldNotes(context, () => inBox(context, render));
   switch (node.type) {
     case 'text': return escapeLatex(String(node.value ?? ''));
     case 'emphasis': return command('emph', content());
     case 'strong': return command('textbf', content());
-    case 'underline': return command('uline', content());
-    case 'strike': case 'delete': return command('sout', content());
-    case 'highlight': {
+    case 'underline': return boxed(() => command('uline', content()));
+    case 'strike': case 'delete': return boxed(() => command('sout', content()));
+    case 'highlight': return boxed(() => {
       const inner = movingInlines(node.children ?? [], context, (items) => highlightable(items, context));
       return `${inner.labels ? `\\phantomsection${inner.labels}` : ''}${command('hl', inner.text)}`;
-    }
-    case 'insert': return command('uline', content());
-    case 'subscript': return `\\textsubscript{${content()}}`;
-    case 'superscript': return `\\textsuperscript{${content()}}`;
+    });
+    case 'insert': return boxed(() => command('uline', content()));
+    case 'subscript': return boxed(() => `\\textsubscript{${content()}}`);
+    case 'superscript': return boxed(() => `\\textsuperscript{${content()}}`);
     case 'code': case 'literal_inline': return `\\texttt{${escapeLatex(String(node.value ?? plain(node)))}}`;
     case 'math': return math(node, context);
     case 'cell_paragraph': return content();
@@ -307,7 +367,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'autolink': return `\\url{${escapeUrl(String(node.href ?? node.value ?? ''))}}`;
     case 'image': return inlineImage(node, context);
     case 'footnote_ref': return footnoteReference(node, context);
-    case 'inline_footnote': return `\\footnote{${content()}}`;
+    case 'inline_footnote': context.notes.references += 1; return context.notes.silent ? '' : printNote(node, context, false);
     case 'citation': return citation(node, context);
     case 'citation_group': return citationGroup(node, context);
     case 'xref': return xref(node, context);
@@ -336,7 +396,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'span': return content();
     case 'inline_extension': return inlineExtension(node, context);
     case 'small_caps': return command('textsc', content());
-    case 'ruby': return ruby(node, context);
+    case 'ruby': return boxed(() => ruby(node, context));
     case 'smart_punctuation': return escapeLatex(String(node.glyph ?? ''));
     case 'non_breaking_space': return '~';
     default:
@@ -345,10 +405,10 @@ function renderInline(node: AstNode, context: Context): string {
   }
 }
 
-// soul reads \hl's argument letter by letter and breaks a link apart, unless a box holds it.
+// soul reads \hl's argument letter by letter and breaks a link or a note mark apart, unless a box holds it.
 function highlightable(nodes: AstNode[], context: Context): string {
   const holdsLink = (item: AstNode): boolean => item.type === 'link' || item.type === 'autolink' || (item.children ?? []).some(holdsLink);
-  return nodes.map((child) => { const value = renderChildren([child], context); return holdsLink(child) ? `\\mbox{${value}}` : value; }).join('');
+  return nodes.map((child) => { const value = renderChildren([child], context); return holdsLink(child) || (!context.notes.silent && hasFootnote(child)) ? `\\mbox{${value}}` : value; }).join('');
 }
 
 function link(node: AstNode, context: Context): string {
@@ -361,7 +421,7 @@ function link(node: AstNode, context: Context): string {
   }
   const target = fragment(node.href);
   if (target === undefined) return `\\href{${escapeUrl(String(node.href ?? ''))}}{${content}}`;
-  const label = safeLabel(target);
+  const label = context.label(target);
   if (context.linked.has(label)) {
     if (!context.links.has(label)) context.links.set(label, node);
     return `\\hyperref[${label}]{${content}}`;
@@ -385,7 +445,7 @@ function xref(node: AstNode, context: Context): string {
       'degraded');
     return escapeLatex(`</#${key}>`);
   }
-  return `\\cref{${safeLabel(key)}}`;
+  return `\\cref{${context.label(key)}}`;
 }
 
 // The host-registered `:cite[key]` extension prints as a citation; any other
@@ -427,7 +487,7 @@ function renderLine(line: AstNode, context: Context): string {
 // A kernel-only stack, so the preamble needs nothing: the CTAN `ruby` package
 // belongs to the CJK bundle and does not run under the LuaLaTeX templates.
 function ruby(node: AstNode, context: Context): string {
-  const pairs = (node.pairs as Array<{ base?: AstNode[]; annotation?: AstNode[] }> | undefined) ?? [];
+  const pairs = (node.pairs as RubyPair[] | undefined) ?? [];
   return pairs.map((pair) => {
     const base = renderChildren(pair.base ?? [], context);
     const annotation = renderChildren(pair.annotation ?? [], context);
@@ -442,7 +502,7 @@ function heading(node: AstNode, context: Context): string {
   const name = names[level - 1] ?? 'paragraph';
   const star = context.options.numberedHeadings ? '' : '*';
   const id = nodeId(node);
-  const label = id ? `\\label{${safeLabel(id)}}` : '';
+  const label = id ? `\\label{${context.label(id)}}` : '';
   const inner = movingInlines(node.children ?? [], context);
   return `\\${name}${star}{${inner.text}}${label}${inner.labels}`;
 }
@@ -462,18 +522,43 @@ function nested(name: 'quote' | 'verse' | 'description' | 'itemize' | 'enumerate
   } finally { context.depth.list -= 1; if (kind) context.depth[kind] -= 1; }
 }
 
+// What the standard classes print at each depth: "1.", "(a)", "i.", "A.".
+const DEFAULT_LABELS = ['1.', '(a)', 'i.', 'A.'];
+const COUNTER_FORMATS: Record<string, string> = { a: '\\alph', A: '\\Alph', i: '\\roman', I: '\\Roman' };
+const ROMAN: Array<[number, string]> = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
+
+/** The number of an ordered item in its list's style: 28 is "ab" or "xxviii"; 0 has no letters and stays "0". */
+function orderedNumber(value: number, style: string): string {
+  let text = '';
+  let rest = value;
+  if (/^a$/i.test(style)) for (; rest > 0; rest = Math.floor((rest - 1) / 26)) text = String.fromCharCode(97 + (rest - 1) % 26) + text;
+  else if (/^i$/i.test(style) && value < 4000) for (const [size, letters] of ROMAN) for (; rest >= size; rest -= size) text += letters;
+  return (/^[AI]$/.test(style) ? text.toUpperCase() : text) || String(value);
+}
+
 function list(node: AstNode, context: Context): string {
-  const listMarker = (node.marker as { kind?: string; start?: number } | undefined) ?? {};
+  const listMarker = (node.marker as { kind?: string; start?: number; style?: string; delimiter?: string } | undefined) ?? {};
   const ordered = listMarker.kind === 'ordered';
   const first = ordered && typeof listMarker.start === 'number' ? listMarker.start : 1;
+  const style = String(listMarker.style ?? '1'); const delimiter = String(listMarker.delimiter ?? '.');
+  // \alph stops the build past 26, and 0 or a Roman number past 3999 needs a decimal label.
+  const last = /^a$/i.test(style) ? 26 : /^i$/i.test(style) ? 3999 : Infinity;
+  const explicit = (value: number): boolean => last !== Infinity && (value < 1 || value > last);
   return nested(ordered ? 'enumerate' : 'itemize', node, context, (flat) => {
     const counter = ['enumi', 'enumii', 'enumiii', 'enumiv'][context.depth.enumerate - 1];
-    const start = !flat && first !== 1 ? `\\setcounter{${counter}}{${first - 1}}\n` : '';
-    return start + (node.children ?? []).map((item, index) => {
+    // An explicit label does not step the counter.
+    const start = !flat && first !== 1 && !explicit(first) ? `\\setcounter{${counter}}{${first - 1}}\n` : '';
+    const label = !flat && ordered && `${style}${delimiter}` !== DEFAULT_LABELS[context.depth.enumerate - 1]
+      ? `\\renewcommand{\\label${counter}}{${COUNTER_FORMATS[style] ?? '\\arabic'}{${counter}}${delimiter}}\n` : '';
+    return start + label + (node.children ?? []).map((item, index) => {
       const task = item.task as { mark?: string } | undefined;
-      const marker = task ? (task.mark && task.mark.trim() ? '$\\boxtimes$ ' : '$\\square$ ') : '';
+      const mark = task?.mark?.trim();
+      if (mark && mark !== 'x') diagnostic(context, item, 'task-state-normalized', `The task state "${mark}" prints as an open box.`, 'normalized');
+      const marker = task ? (mark === 'x' ? '$\\boxtimes$ ' : '$\\square$ ') : '';
       const content = `${marker}${listContent(item, context)}`;
-      return flat ? `\\par ${ordered ? `${first + index}. ` : '$\\bullet$ '}${content}` : `\\item ${content}`;
+      const number = (): string => `${orderedNumber(first + index, style)}${delimiter}`;
+      if (flat) return `\\par ${ordered ? `${number()} ` : '$\\bullet$ '}${content}`;
+      return ordered && explicit(first + index) ? `\\item[${number()}] ${content}` : `\\item ${content}`;
     }).join('\n');
   });
 }
@@ -493,16 +578,19 @@ function definitionList(node: AstNode, context: Context): string {
   return nested('description', node, context, (flat) => {
     const lines: string[] = [];
     let terms: AstNode[] = [];
-    const flush = (content = '') => {
-      const inner = terms.map((term) => movingInlines([term], context, () => renderChildren(term.children ?? [], context)));
-      const label = inner.map((term) => term.text).join('; ');
-      const labels = inner.map((term) => term.labels).join('');
-      lines.push(`${flat ? `\\par \\textbf{${label}}` : `\\item[${label}]`}${labels ? `\\phantomsection${labels}` : ''} ${content}`.trimEnd());
-      terms = [];
+    const flush = (item?: AstNode) => {
+      const head = withHeldNotes(context, () => {
+        const inner = terms.map((term) => movingInlines([term], context, () => inBox(context, () => renderChildren(term.children ?? [], context))));
+        const label = inner.map((term) => term.text).join('; ');
+        const labels = inner.map((term) => term.labels).join('');
+        terms = [];
+        return `${flat ? `\\par \\textbf{${label}}` : `\\item[${label}]`}${labels ? `\\phantomsection${labels}` : ''}`;
+      }, '\\leavevmode');
+      lines.push(`${head} ${item ? listContent(item, context) : ''}`.trimEnd());
     };
     for (const item of children) {
       if (item.type === 'definition_term') terms.push(item);
-      else flush(listContent(item, context));
+      else flush(item);
     }
     for (const term of terms.splice(0)) { terms = [term]; flush(); }
     return lines.join('\n');
@@ -532,7 +620,7 @@ function highlightCode(value: string, language: string): string {
   if (!supported.has(language)) return encodeLiteralBlock(value);
   const keywords = new Set(['as', 'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'def', 'do', 'else', 'enum', 'export', 'false', 'fn', 'for', 'from', 'function', 'if', 'impl', 'import', 'in', 'interface', 'let', 'match', 'mod', 'new', 'null', 'pub', 'return', 'self', 'static', 'struct', 'super', 'switch', 'this', 'throw', 'trait', 'true', 'try', 'type', 'use', 'var', 'void', 'where', 'while', 'yield']);
   return value.split('\n').map((line) => {
-    const tokens = line.match(/\/\/.*|#.*|--.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b|[^A-Za-z0-9_$]+/g) ?? [line];
+    const tokens = line.match(/\/\/.*|#.*|--.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b|[^A-Za-z0-9_$]+|[\w$]+/g) ?? [line];
     return tokens.map((token) => {
       const encoded = encodeLiteralBlock(token);
       if (/^(?:\/\/|#|--|\/\*)/.test(token)) return `\\textcolor{carvecomment}{${encoded}}`;
@@ -600,21 +688,22 @@ function caption(nodes: AstNode[], context: Context): string {
 // The list of figures takes the short text. A footnote there breaks the build,
 // so a caption that has one gets a short text without it.
 function captionCommand(value: unknown, context: Context): string {
-  const nodes = captionInlines(value) ?? [];
+  const nodes = captionInlines(value) ?? []; const { notes } = context;
+  const before = notes.references;
   const inner = movingInlines(nodes, context, (items) => caption(items, context));
-  const short = shortCaption(value) ?? (nodes.some(hasFootnote) ? withoutFootnotes(nodes) : undefined);
-  return `\\caption${short ? `[{${movingInlines(short, context, (items) => caption(items, context)).text}}]` : ''}{${inner.text}}${inner.labels}`;
+  const short = shortCaption(value) ?? (notes.references > before ? nodes : undefined);
+  const outer = notes.silent; notes.silent = true;
+  try {
+    return `\\caption${short ? `[{${movingInlines(short, context, (items) => caption(items, context)).text}}]` : ''}{${inner.text}}${inner.labels}`;
+  } finally { notes.silent = outer; }
 }
 
 function isFootnote(node: AstNode): boolean { return node.type === 'inline_footnote' || node.type === 'footnote_ref'; }
-function hasFootnote(node: AstNode): boolean { return isFootnote(node) || (node.children ?? []).some(hasFootnote); }
-function withoutFootnotes(nodes: AstNode[]): AstNode[] {
-  return nodes.filter((node) => !isFootnote(node)).map((node) => (node.children ? { ...node, children: withoutFootnotes(node.children) } : node));
-}
-
-function figureLabel(node: AstNode): string {
+type RubyPair = { base?: AstNode[]; annotation?: AstNode[] };
+function hasFootnote(node: AstNode): boolean { return isFootnote(node) || [...(node.children ?? []), ...((node.pairs as RubyPair[] | undefined) ?? []).flatMap(({ base = [], annotation = [] }) => [...base, ...annotation])].some(hasFootnote); }
+function figureLabel(node: AstNode, context: Context): string {
   const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
-  return id ? `\n\\label{${safeLabel(id)}}` : '';
+  return id ? `\n\\label{${context.label(id)}}` : '';
 }
 
 function withoutNumberLabel(nodes: AstNode[]): AstNode[] {
@@ -630,7 +719,7 @@ function withoutNumberLabel(nodes: AstNode[]): AstNode[] {
 function table(node: AstNode, context: Context): string {
   // C2-A table: head, body and foot groups hold the rows; the head group is the repeated header.
   const groups = (node.children ?? []).filter((group) => group.type === 'table_head' || group.type === 'table_body' || group.type === 'table_foot');
-  const rows = groups.flatMap((group) => (group.children ?? []).filter((row) => row.type === 'table_row'));
+  const rows = groups.flatMap((group) => withSpanMarkers((group.children ?? []).filter((row) => row.type === 'table_row')));
   const columns = Math.max(1, ...rows.map((row) => (row.children ?? []).length));
   const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.valign ?? column.resolvedValign }));
   const headRows = groups.filter((group) => group.type === 'table_head').reduce((count, group) => count + (group.children ?? []).filter((row) => row.type === 'table_row').length, 0);
@@ -640,9 +729,14 @@ function table(node: AstNode, context: Context): string {
   rows.slice(0, headRows).forEach((row) => (row.children ?? []).forEach((cell, index) => {
     const align = alignmentName(cell.align);
     if (align && index < columns && (cell.header === true || cell.span !== undefined)) alignmentNames[index] = align;
+    if (cell.valign !== undefined && columnsMetadata[index] && (cell.header === true || cell.span !== undefined)) columnsMetadata[index]!.valign = cell.valign;
   }));
   const columnSpecs = alignmentNames.map((name, index) => columnSpec(name, columnsMetadata[index]));
   const spans = resolveSpans(rows);
+  // The caption prints first, so its notes come first.
+  const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
+  const label = id ? `\\label{${context.label(id)}}` : '';
+  const captionText = node.caption ? `${captionCommand(node.caption, context)}${label} \\\\\n` : '';
   const outerTable = context.inTable === true;
   context.inTable = true;
   const lines = rows.map((row, rowIndex) => {
@@ -670,9 +764,6 @@ function table(node: AstNode, context: Context): string {
     return `${values.join(' & ')} \\\\${ruled ? ' \\midrule' : ''}`;
   });
   context.inTable = outerTable;
-  const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
-  const label = id ? `\\label{${safeLabel(id)}}` : '';
-  const captionText = node.caption ? `${captionCommand(node.caption, context)}${label} \\\\\n` : '';
   const repeatedHead = headRows > 0 ? `\\toprule\n${lines.slice(0, headRows).join('\n')}\n\\endfirsthead\n\\toprule\n${lines.slice(0, headRows).join('\n').replace(/\\phantomsection\\label\{[^}]*\}/g, '')}\n\\endhead\n${lines.slice(headRows).join('\n')}` : `\\toprule\n${lines.join('\n')}`;
   const tableNote = attr(node, 'note');
   const note = tableNote !== undefined ? `\n\\multicolumn{${columns}}{l}{\\footnotesize ${escapeLatex(tableNote)}} \\\\` : '';
@@ -692,6 +783,53 @@ function columnSpec(align: string | undefined, column: Record<string, unknown> |
 }
 
 type SpanSlot = { rowspan: number; colspan: number; covered?: 'row' | 'column' };
+
+/** The widest span HTML allows, and the most cells the spans of one row group may add. */
+const MAX_COLSPAN = 1000; const MAX_SPAN_CELLS = 100_000;
+
+/**
+ * The rows of one group with a marker cell for every slot an imported span
+ * covers. Such a table has counts and no markers (C2-A-093); with them, each
+ * cell stands at its own column. Rows with markers of their own stay as they are.
+ */
+function withSpanMarkers(rows: AstNode[]): AstNode[] {
+  const all = rows.flatMap((row) => row.children ?? []);
+  if (all.some((cell) => cell.span !== undefined) || !all.some((cell) => Number(cell.colspan ?? 1) > 1 || Number(cell.rowspan ?? 1) > 1)) return rows;
+  let added = 0;
+  // Spans from above by first column.
+  const above: Array<{ rows: number; width: number } | undefined> = [];
+  const result: AstNode[] = [];
+  for (const row of rows) {
+    const cells: AstNode[] = []; const started: typeof above = [];
+    const fill = (count: number, span?: 'rowspan' | 'colspan') => {
+      added += count;
+      for (let index = 0; index < count && added <= MAX_SPAN_CELLS; index += 1) cells.push({ type: 'table_cell', children: [], ...(span && { span }) });
+    };
+    const pass = (column: number) => {
+      const held = above[column];
+      if (held && (held.rows -= 1) === 0) above[column] = undefined;
+      return held;
+    };
+    const cover = () => {
+      for (let held = pass(cells.length); held && added <= MAX_SPAN_CELLS; held = pass(cells.length)) fill(held.width, 'rowspan');
+    };
+    for (const cell of row.children ?? []) {
+      cover();
+      const column = cells.length; const width = Math.min(MAX_COLSPAN, Number(cell.colspan ?? 1));
+      cells.push(cell);
+      fill(width - 1, 'colspan');
+      // A span from above that this cell lies over ends no later for it.
+      for (let next = column + 1; next < cells.length; next += 1) pass(next);
+      if (Number(cell.rowspan ?? 1) > 1) started[column] = { rows: Number(cell.rowspan) - 1, width };
+    }
+    while (cells.length < above.length && added <= MAX_SPAN_CELLS) { if (above[cells.length]) cover(); else fill(1); }
+    if (added > MAX_SPAN_CELLS) return rows;
+    started.forEach((held, column) => { above[column] = held; });
+    while (above.length > 0 && !above[above.length - 1]) above.length -= 1;
+    result.push({ ...row, children: cells });
+  }
+  return result;
+}
 
 // The PART 9 §13 T5 walk as carve-js runs it: a marker with no origin, or whose span would cover another cell, stays a cell.
 function resolveSpans(rows: AstNode[]): SpanSlot[][] {
@@ -722,6 +860,14 @@ function resolveSpans(rows: AstNode[]): SpanSlot[][] {
   return grid;
 }
 
+/** An image paragraph whose width moved to the images that have none of their own. */
+function withImageWidth(node: AstNode): AstNode {
+  const width = node.type === 'paragraph' && node.role === 'image' ? attr(node, 'width') : undefined;
+  if (width === undefined) return node;
+  return { ...node, children: (node.children ?? []).map((child) => (child.type !== 'image' || attr(child, 'width') !== undefined ? child
+    : { ...child, attrs: { ...child.attrs, keyValues: [...Object.entries(attrs(child)), ['width', width]] } })) };
+}
+
 // A captioned block: an image paragraph (C2-A `role: "image"`) prints its
 // images, any other block prints itself, inside one floating figure.
 function figureBody(node: AstNode, context: Context): string {
@@ -735,7 +881,7 @@ function figureBody(node: AstNode, context: Context): string {
 function figure(node: AstNode, context: Context): string {
   const rendered = figureBody(node, context);
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
-  const label = figureLabel(node);
+  const label = figureLabel(node, context);
   const placementValue = attr(node, 'placement') ?? '';
   const placement = /^(?:h|t|b|p|!)+$/.test(placementValue) ? placementValue : 'htbp';
   return `\\begin{figure}[${placement}]\n\\centering\n${rendered}${captionText}${label}\n\\end{figure}`;
@@ -752,17 +898,18 @@ function figureGroup(node: AstNode, context: Context): string {
   }
   const rendered = panels.join('\\hfill\n') + anchors;
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
-  return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node) : ''}\n\\end{figure}`;
+  return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node, context) : ''}\n\\end{figure}`;
 }
 
-function figureTarget(node: AstNode, context: Context): string {
+function figureTarget(target: AstNode, context: Context): string {
+  const node = withImageWidth(target);
   const body = figureBody(node, context);
   const captionNodes = captionInlines(node.caption);
   if (!captionNodes) return anchored(node, body, context);
   // The command numbers the panel itself, so a caption that brings its own
   // "(a)" takes the form without a number.
   const { text, labels } = movingInlines(captionNodes, context, (items) => caption(items, context));
-  const captionText = `\n\\subcaption${/^\([A-Za-z0-9]{1,3}\)/.test(text) ? '*' : ''}{${text}}${labels}${figureLabel(node)}`;
+  const captionText = `\n\\subcaption${/^\([A-Za-z0-9]{1,3}\)/.test(text) ? '*' : ''}{${text}}${labels}${figureLabel(node, context)}`;
   return `${body}${captionText}`;
 }
 
@@ -788,19 +935,22 @@ function admonition(node: AstNode, context: Context): string {
 
 function div(node: AstNode, context: Context): string {
   const name = (classes(node)[0] ?? '').toLowerCase();
-  const title = Array.isArray(node.title) ? renderChildren(node.title as AstNode[], context).trim() : '';
+  const title = () => (Array.isArray(node.title) ? renderChildren(node.title as AstNode[], context).trim() : '');
   const body = () => renderChildren(node.children ?? [], context, true);
   if (STRUCTURAL_KINDS.includes(name)) {
     // \begin{abstract} and \appendix take no title, so say so rather than
     // dropping the author's words in silence.
-    if (title) diagnostic(context, node, 'admonition-title-dropped', `The ${name} container cannot carry a title.`, 'dropped');
+    if (Array.isArray(node.title) && node.title.length > 0) diagnostic(context, node, 'admonition-title-dropped', `The ${name} container cannot carry a title.`, 'dropped');
     if (name === 'appendix' || name === 'appendices') return `\\appendix\n${body()}`;
     if (name === 'abstract' || name === 'acknowledgements') return environment(name === 'abstract' ? 'abstract' : 'quote', body());
     return `\\begin{flushright}\\itshape\n${body()}\\end{flushright}`;
   }
   // Braced, because an amsthm optional argument ends at the first unbraced `]`
   // and a title may legitimately contain one.
-  if (THEOREM_KINDS.includes(name)) return environment(name, body(), title ? `[{${title}}]` : '');
+  if (THEOREM_KINDS.includes(name)) {
+    const argument = title();
+    return environment(name, body(), argument ? `[{${argument}}]` : '');
+  }
   diagnostic(context, node, 'container-flattened', `Container ${name || 'div'} was flattened without its visual wrapper.`, 'degraded');
   return body();
 }
@@ -876,7 +1026,7 @@ function math(node: AstNode, context: Context): string {
     return `\\texttt{${escapeLatex(value)}}`;
   }
   const id = nodeId(node);
-  if (node.display === true && id) return `\\begin{equation}\\label{${safeLabel(id)}}\n${value}\n\\end{equation}`;
+  if (node.display === true && id) return `\\begin{equation}\\label{${context.label(id)}}\n${value}\n\\end{equation}`;
   return node.display === true ? `\\[${value}\\]` : `\\(${value}\\)`;
 }
 
@@ -905,11 +1055,51 @@ function imageCommand(node: AstNode, context: Context): string {
 }
 
 function footnoteReference(node: AstNode, context: Context): string {
-  const label = String(node.key ?? ''); const definition = context.footnotes.get(label);
-  if (!definition) { diagnostic(context, node, 'footnote-unresolved', `Footnote ${label} has no definition.`, 'degraded'); return escapeLatex(`[^${label}]`); }
-  if (context.openFootnotes.has(label)) { diagnostic(context, node, 'footnote-recursive', `Footnote ${label} refers to itself.`, 'degraded'); return escapeLatex(`[^${label}]`); }
-  context.openFootnotes.add(label);
-  try { return `\\footnote{${renderChildren(definition.children ?? [], context, true).trim()}}`; } finally { context.openFootnotes.delete(label); }
+  const { notes } = context; const definition = noteDefinition(node, notes);
+  notes.references += 1;
+  if (notes.silent) return '';
+  if (!definition) { const key = String(node.key ?? ''); diagnostic(context, node, 'footnote-unresolved', `Footnote ${key} has no definition.`, 'degraded'); return escapeLatex(`[^${key}]`); }
+  const placed = notes.labels.get(definition);
+  return placed ? noteMark(placed) : printNote(definition, context, notes.shared.has(definition));
+}
+
+function noteMark(label: string): string { return `\\textsuperscript{\\ref{${label}}}`; }
+
+/** The first reference to a note, with its text, or with only its mark where the text has to follow the block. */
+function printNote(note: AstNode, context: Context, shared: boolean): string {
+  const { notes } = context;
+  // Once a note is held, the later ones of its block are too, so that the numbers follow the text.
+  const hold = notes.held && (shared || notes.boxed || notes.held.length > 0);
+  if (!hold && !shared) return withHeldNotes(context, () => `\\footnote{${noteText(note, context)}}`);
+  const label = note.type === 'footnote' ? context.label(noteKey(note), `fn:${String(note.key)}`) : context.label(`\0\0${notes.inline++}`, 'fn:inline');
+  if (note.type === 'footnote') notes.labels.set(note, label);
+  if (!hold) return withHeldNotes(context, () => `\\footnote{\\label{${label}}${noteText(note, context)}}`);
+  notes.held!.push({ note, label });
+  return noteMark(label);
+}
+
+function noteText(note: AstNode, context: Context): string {
+  return inBox(context, () => renderChildren(note.children ?? [], context, note.type === 'footnote').trim());
+}
+
+function inBox(context: Context, render: () => string): string {
+  const { notes } = context; const outer = notes.boxed;
+  notes.boxed = true;
+  try { return render(); } finally { notes.boxed = outer; }
+}
+
+/** TeX loses the text of a footnote inside a float, a table or another footnote, so a note held back there follows the block, after `lead`. */
+function withHeldNotes(context: Context, render: () => string, lead = ''): string {
+  const { notes } = context;
+  if (notes.held) return render();
+  const held: Notes['held'] = notes.held = [];
+  try {
+    let value = render();
+    if (held.length > 0) value += lead;
+    // The boxed mark is never printed; it steps the counter and gives the note its own hyperref destination.
+    for (const { note, label } of held) value += `\\sbox0{\\footnotemark}\\footnotetext{\\label{${label}}${noteText(note, context)}}`;
+    return value;
+  } finally { delete notes.held; }
 }
 
 function citation(node: AstNode, context: Context): string {

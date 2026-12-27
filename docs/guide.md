@@ -107,11 +107,11 @@ Definitions go in a `bibliography` or `references` directive as a description li
 - typed BibLaTeX/Biber records, CSL JSON import, and explicit DOI lookup
 - figures, subfigure groups, short captions, placement, sizing, and tagged-PDF alternative text
 - multipage tables with captions, widths, repeated heads, and row/column spans; a head-row cell's alignment (`|={>} Price |`) sets its column, and a body cell's (`|{<} 12 |`) applies to that cell alone
-- ordered, unordered, task and definition lists
+- ordered, unordered, task and definition lists; an ordered list keeps its authored style (`a.`, `i)`), and a task state other than `[x]` and `[ ]` prints as an open box and is reported as `task-state-normalized`
 - page breaks: a thematic break with the class `page-break` (`{.page-break}` on the line above `***`) writes `\clearpage` instead of a rule
 - injection-safe syntax-highlighted code blocks with compact language labels
 - CSV and TSV fences color every field (value, quoted string, separator) and bold the header record, including doubled quotes
-- footnotes and inline footnotes
+- footnotes and inline footnotes; a footnote with several references prints once, and every reference shows its number
 - small caps (`\textsc`) and ruby annotations stacked over their base text, for AST JSON input
 - table of contents, indexes and glossaries
 - abstracts, keywords, dedications, acknowledgements, epigraphs, appendices, and lists of figures/tables
