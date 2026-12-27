@@ -386,7 +386,7 @@ function renderInline(node: AstNode, context: Context): string {
 // soul reads \hl's argument letter by letter and breaks a link or a note mark apart, unless a box holds it.
 function highlightable(nodes: AstNode[], context: Context): string {
   const holdsLink = (item: AstNode): boolean => item.type === 'link' || item.type === 'autolink' || (item.children ?? []).some(holdsLink);
-  return nodes.map((child) => { const value = renderChildren([child], context); return holdsLink(child) || hasFootnote(child) ? `\\mbox{${value}}` : value; }).join('');
+  return nodes.map((child) => { const value = renderChildren([child], context); return holdsLink(child) || (!context.notes.silent && hasFootnote(child)) ? `\\mbox{${value}}` : value; }).join('');
 }
 
 function link(node: AstNode, context: Context): string {
