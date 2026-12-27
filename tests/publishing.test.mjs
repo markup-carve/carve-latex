@@ -112,4 +112,13 @@ test('a failed snippet in a footnote is reported only when the footnote prints',
   const note = '[^n]: See {{ $missing }}.\n';
   assert.deepEqual(codes(renderCarve(`Hello.\n\n${note}`, { strict: true })), []);
   assert.deepEqual(codes(renderCarve(`Hello[^n].\n\n${note}`)), ['snippet-unresolved']);
+  assert.deepEqual(codes(renderCarve(`Hello.\n\n[^a]: See [^n].\n\n${note}`)), []);
+  assert.deepEqual(codes(renderCarve(`Hello[^a].\n\n[^a]: See [^n].\n\n${note}`)), ['snippet-unresolved']);
+  assert.deepEqual(codes(renderCarve('Hello.\n\n{$a}: {{ $missing }}\n\n[^n]: {{ $a }}.\n')), []);
+  assert.deepEqual(codes(renderCarve('Hello {{ $a }}.\n\n{$a}: x[^n]\n\n[^n]: {{ $missing }}.\n')), ['snippet-unresolved']);
+  const long = `{$s}: ${'x '.repeat(15_000)}\n\n`; const spent = `[^n]: ${'{{ $s }} '.repeat(40)}\n\n`;
+  assert.ok(!renderCarve(`${long}${spent}Z {{ $s }}\n`, { strict: true }).value.includes('\\{\\{'));
+  const root = files({ 'part.crv': note, 'one.crv': 'Hello.\n\n{{ part.crv }}\n' });
+  const included = run(join(root, 'one.crv'), '--strict');
+  assert.deepEqual([included.status, included.stderr], [0, '']);
 });
