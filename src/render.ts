@@ -42,7 +42,7 @@ const BLOCK_TYPES = new Set(['document', 'heading', 'paragraph', 'block_quote', 
 
 export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderResult {
   if (tree.type !== 'document') throw new TypeError(`Expected a Carve document AST, got ${tree.type}`);
-  const document = expandSnippets(tree, supplied);
+  const document = { ...tree, children: spliceIncludes(expandSnippets(tree, supplied).children ?? []) };
   const invalidFrontmatter: AstNode[] = [];
   const metadata = readMetadata(document, (node) => invalidFrontmatter.push(node));
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
@@ -68,6 +68,16 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
     metadata,
     report: { schemaVersion: 2, sourceFormat: 'carve-ast', targetFormat: 'latex', diagnostics: context.diagnostics, summary },
   };
+}
+
+/** The nodes with the content of every expanded include in its place, less that content's frontmatter, which prints nothing. */
+function spliceIncludes(nodes: AstNode[]): AstNode[] {
+  return nodes.flatMap((node): AstNode[] => {
+    if (!node.children) return [node];
+    const children = spliceIncludes(node.children);
+    if (node.type === 'include' && !node.caption) return children.filter((child) => child.type !== 'frontmatter');
+    return [children.length === node.children.length && children.every((child, index) => child === node.children![index]) ? node : { ...node, children }];
+  });
 }
 
 /** The labels of every id that a link in the document names. */

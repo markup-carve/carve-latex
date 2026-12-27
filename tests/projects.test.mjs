@@ -37,6 +37,13 @@ test('a single file may quote an include that has frontmatter and notes', () => 
   assert.doesNotMatch(result.stdout, /Inner/);
 });
 
+test('an included heading or bibliography works as if written in place', () => {
+  const root = files({ 'main.crv': '> {{ head.crv }}\n\n:cite[k]\n\n::: bibliography\n{{ refs.crv }}\n:::\n', 'head.crv': '= Q\n', 'refs.crv': ':: k\n: Ada. Title. 2026.\n', 'flat.crv': '> = Q\n\n:cite[k]\n\n::: bibliography\n:: k\n: Ada. Title. 2026.\n:::\n' });
+  const [included, flat] = ['main.crv', 'flat.crv'].map((name) => run([join(root, name)]));
+  assert.equal(included.stderr, '');
+  assert.equal(included.stdout.replace(/\n+/g, '\n'), flat.stdout.replace(/\n+/g, '\n'));
+});
+
 test('a single file shows and reports an include it cannot expand', () => {
   const root = files({ 'main.crv': 'Before\n\n{{ gone.crv }}\n\n{{ ../up.crv }}\n', 'here.crv': 'Here\n' });
   const main = join(root, 'main.crv');

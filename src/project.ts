@@ -182,7 +182,7 @@ function walkFiles(directory: string): string[] {
 
 export function watchProject(path: string, rebuild: () => void, options: ProjectOptions = {}): () => void {
   const absolute = resolve(path); const root = dirname(absolute); let timer: NodeJS.Timeout | undefined;
-  const watchers = new Map<string, FSWatcher>();
+  const watchers = new Map<string, FSWatcher>(); const included = new Set<string>();
   // Included files are rebuild inputs like the chapters that pull them in.
   // Only the targets that resolved can be watched: a refused one reaches the
   // host as the path the directive wrote, with no directory behind it, so
@@ -190,8 +190,9 @@ export function watchProject(path: string, rebuild: () => void, options: Project
   const refresh = (): void => {
     const current = readProject(absolute, options);
     const files = new Set([absolute, ...current.manifest.chapters.map((chapter) => resolve(root, chapter)), ...current.includeDependencies]);
-    // A refused include may be one that cannot be read right now, so its watcher stays.
-    if (current.includeWarnings.length === 0) for (const [file, watcher] of watchers) if (!files.has(file)) { watcher.close(); watchers.delete(file); }
+    // An include missing from the list may only be unreadable right now, so it stays watched.
+    for (const file of current.includeDependencies) included.add(file);
+    for (const [file, watcher] of watchers) if (!files.has(file) && !included.has(file)) { watcher.close(); watchers.delete(file); }
     for (const file of files) if (!watchers.has(file)) watchers.set(file, watch(file, changed));
   };
   const changed = (): void => {
