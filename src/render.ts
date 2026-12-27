@@ -153,7 +153,13 @@ function collectNotes(document: AstNode, references: AstNode[], repeated: AstNod
   const notes: Notes = { definitions: new Map(), shared: new Set(), labels: new Map(), boxed: false, inline: 0, references: 0, silent: false };
   visit(document, (node) => {
     if (node.type !== 'footnote' || typeof node.key !== 'string') return;
-    if (notes.definitions.has(noteKey(node))) { repeated.push(node); return; }
+    const known = notes.definitions.get(noteKey(node));
+    if (known) {
+      // A file included twice brings the same definition again.
+      const at = (note: AstNode): unknown => (note.pos as { startOffset?: number } | undefined)?.startOffset;
+      if (at(known) === undefined || at(known) !== at(node)) repeated.push(node);
+      return;
+    }
     notes.definitions.set(noteKey(node), node);
     if (!notes.definitions.has(node.key)) notes.definitions.set(node.key, node);
   });

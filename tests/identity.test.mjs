@@ -84,6 +84,8 @@ test('an included file keeps its own note for a name another file uses', () => {
   const result = renderAst(readProject(join(root, 'book.yml')).document, { standalone: false });
   assert.match(result.value, /Main\\footnote\{main note\}\.\s+A\\footnote\{a note\}\./);
   assert.deepEqual(codes(result), []);
+  writeFileSync(join(root, 'one.crv'), '{{ a.crv }}\n\n{{ a.crv }}\n');
+  assert.deepEqual(codes(renderAst(readProject(join(root, 'book.yml')).document)), []);
 });
 
 test('ids that differ in characters a label cannot hold keep separate labels', () => {
