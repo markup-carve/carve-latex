@@ -70,12 +70,12 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   };
 }
 
-/** The nodes with the content of every expanded include in its place, less that content's frontmatter, which prints nothing. */
+/** The nodes with the content of every expanded include without an id or caption in its place, less that content's frontmatter, which prints nothing. */
 function spliceIncludes(nodes: AstNode[]): AstNode[] {
   return nodes.flatMap((node): AstNode[] => {
     if (!node.children) return [node];
     const children = spliceIncludes(node.children);
-    if (node.type === 'include' && !node.caption) return children.filter((child) => child.type !== 'frontmatter');
+    if (node.type === 'include' && !node.caption && nodeId(node) === undefined) return children.filter((child) => child.type !== 'frontmatter');
     return [children.length === node.children.length && children.every((child, index) => child === node.children![index]) ? node : { ...node, children }];
   });
 }
@@ -733,7 +733,8 @@ function figure(node: AstNode, context: Context): string {
 }
 
 function figureGroup(node: AstNode, context: Context): string {
-  const rendered = (node.children ?? []).map((panel) => `\\begin{minipage}{0.48\\linewidth}\n\\centering\n${figureTarget(panel, context)}\n\\end{minipage}`).join('\\hfill\n');
+  // Definitions and comments print nothing, so they get no panel.
+  const rendered = (node.children ?? []).map((panel) => figureTarget(panel, context)).filter((panel) => panel.trim() !== '').map((panel) => `\\begin{minipage}{0.48\\linewidth}\n\\centering\n${panel}\n\\end{minipage}`).join('\\hfill\n');
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
   return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node) : ''}\n\\end{figure}`;
 }

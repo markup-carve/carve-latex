@@ -44,6 +44,15 @@ test('an included heading or bibliography works as if written in place', () => {
   assert.equal(included.stdout.replace(/\n+/g, '\n'), flat.stdout.replace(/\n+/g, '\n'));
 });
 
+test('an include keeps its link target, and its definitions get no figure panel', () => {
+  const root = files({ 'link.crv': '[go](#t)\n\n{#t}\n{{ part.crv }}\n', 'part.crv': 'Part.\n', 'group.crv': '::: figure\n{{ img.crv }}\n\n![b](b.png)\n:::\n', 'img.crv': '![a](a.png)\n\n[^n]: Note.\n' });
+  const link = run([join(root, 'link.crv'), '--strict']);
+  assert.equal(link.status, 0, link.stderr);
+  assert.match(link.stdout, /\\hyperref\[t\]\{go\}/);
+  const group = run([join(root, 'group.crv')]);
+  assert.equal(group.stdout.match(/\\begin\{minipage\}/g)?.length, 2, group.stdout + group.stderr);
+});
+
 test('a single file shows and reports an include it cannot expand', () => {
   const root = files({ 'main.crv': 'Before\n\n{{ gone.crv }}\n\n{{ ../up.crv }}\n', 'here.crv': 'Here\n' });
   const main = join(root, 'main.crv');
