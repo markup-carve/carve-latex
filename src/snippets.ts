@@ -9,12 +9,23 @@ function holdsUse(value: unknown): boolean {
   return Object.values(value).some(holdsUse);
 }
 
-/** A snippet use keeps no copy in the tree: the copy exists only in the render view (C2-N-091, C2-A-221). */
-export function expandSnippets(document: AstNode, options: PublishOptions = {}): AstNode {
+/** The node a JSON pointer into the tree names. */
+function nodeAt(document: AstNode, path: string): AstNode {
+  let value: unknown = document;
+  for (const segment of path.split('/').slice(1)) value = (value as Record<string, unknown> | undefined)?.[segment];
+  return value as AstNode ?? document;
+}
+
+/**
+ * A snippet use keeps no copy in the tree: the copy exists only in the render
+ * view (C2-N-091, C2-A-221). `failed` receives every use that stays as source.
+ */
+export function expandSnippets(document: AstNode, options: PublishOptions = {}, failed: (node: AstNode, code: string, message: string) => void = () => undefined): AstNode {
   if (!holdsUse(document)) return document;
   const extensions = carveExtensions(options);
   let view: DocumentNode | undefined;
   const capture = { name: 'carve-latex-render-view', transform: (tree: DocumentNode) => (view = tree) };
-  renderWithDocumentTransforms(decodeTree(JSON.stringify(document), { extensions }), [capture], { extensions });
+  const { diagnostics } = renderWithDocumentTransforms(decodeTree(JSON.stringify(document), { extensions }), [capture], { extensions, maxLosses: Number.MAX_SAFE_INTEGER });
+  for (const item of diagnostics) if (item.code.startsWith('snippet-')) failed(nodeAt(document, item.path ?? ''), item.code, item.message);
   return view ? JSON.parse(encodeTree(view)) as AstNode : document;
 }

@@ -44,7 +44,7 @@ carve-latex paper.crv --asset-root ../shared/figures --pdf
 carve-latex paper.crv --csl library.json --doi 10.1000/example --pdf
 ```
 
-LaTeX is the default output. Compilation never enables shell escape. `SOURCE_DATE_EPOCH`, a UTC build environment and deterministic command ordering support reproducible builds.
+LaTeX is the default output. Without `--pdf` or `--bundle`, an output path that ends in `.pdf` is refused, also when it comes from a project's `output`. Compilation never enables shell escape. `SOURCE_DATE_EPOCH`, a UTC build environment and deterministic command ordering support reproducible builds.
 
 A file given by name expands its `{{ path }}` includes. A target must lie in the directory of that file or below it, and a nested path resolves against the file that wrote it. A directive that cannot expand is printed in its canonical spelling. It is also reported on stderr with its reason, and in the fidelity report as `include-unresolved`, so `--strict` refuses it. `--no-includes` turns expansion off. Standard input and `renderCarve()` have no directory to read from, so they print every directive and report it.
 
@@ -144,9 +144,9 @@ includeRoot: /srv/book
 
 `readProject()` and `watchProject()` provide dependency-aware project loading and rebuild hooks. `readProject()` returns the files expansion read as `includeDependencies`, and `watchProject()` rebuilds when one of them changes; a target that never resolved has no directory behind it, so creating a missing file still needs a manual rebuild. Each rebuild refreshes the list of watched files, so a chapter added to the manifest is watched as well. `--bundle` writes the PDF, editable TeX, fidelity report, build commands, quality results, and SHA-256 manifest together.
 
-With explicit `--render-diagrams`, PDF compilation renders Mermaid, PlantUML, Graphviz/DOT, Vega and Vega-Lite fences when their respective local tools (`mmdc`, `plantuml`, `dot`, `vg2svg`/`vl2svg`, and `rsvg-convert`) are available. The opt-in matters because these are external executables and may support their own include mechanisms. Missing tools leave readable source and a fidelity diagnostic; `carve-latex` itself contacts no diagram service.
+With explicit `--render-diagrams`, PDF compilation renders Mermaid, PlantUML, Graphviz/DOT, Vega and Vega-Lite fences when their respective local tools (`mmdc`, `plantuml`, `dot`, `vg2svg`/`vl2svg`, and `rsvg-convert`) are available. The opt-in matters because these are external executables and may support their own include mechanisms. Missing tools leave readable source and a `diagram-source-degraded` diagnostic, as does a build without `--render-diagrams`; `carve-latex` itself contacts no diagram service.
 
-Bundled presets include `article`, `book`, `thesis`, `journal`, and `technical-report`. Custom templates remain plain editable TeX.
+Bundled presets include `article`, `book`, `thesis`, `journal`, and `technical-report`. `book`, `thesis` and `technical-report` print a top-level heading as a chapter, unless `--class` says otherwise. Custom templates remain plain editable TeX.
 
 ## Fidelity contract
 
@@ -162,9 +162,9 @@ Rendering returns the generated value and a versioned report:
 }
 ```
 
-Every unsupported or target-specific construct is classified as `normalized`, `degraded`, or `dropped`; supported content is silent. Remote images are not downloaded implicitly. Non-LaTeX raw blocks are rendered visibly and diagnosed. Comments are intentionally dropped and diagnosed. `--strict` turns degradation or loss into a failed build.
+Every unsupported or target-specific construct is classified as `normalized`, `degraded`, or `dropped`; supported content is silent. A snippet use without a single matching definition, or one that uses itself, stays as its source text and is reported as `snippet-unresolved` or `snippet-cycle`. Remote images are not downloaded implicitly. Non-LaTeX raw blocks are rendered visibly and diagnosed. Comments are intentionally dropped and diagnosed. `--strict` turns degradation or loss into a failed build.
 
-`--fail-on normalized|degraded|dropped` gives release pipelines a precise threshold. A diagnostic for a project chapter or for content an include brought in carries `source.file`, the absolute path of that file, and its line and column are counted there. `--sarif diagnostics.sarif` emits source-positioned diagnostics for code-scanning systems. SARIF results point at that file too. The report and project formats have JSON Schemas under `resources/`.
+`--fail-on normalized|degraded|dropped` gives release pipelines a precise threshold. The `failOn` option does the same in the library, where rendering throws, and in a project's `publish` settings; `--fail-on` overrides the project. The command line writes the output and the report before it fails. A diagnostic for a project chapter or for content an include brought in carries `source.file`, the absolute path of that file, and its line and column are counted there. `--sarif diagnostics.sarif` emits source-positioned diagnostics for code-scanning systems. SARIF results point at that file too. The report and project formats have JSON Schemas under `resources/`.
 
 ## Library
 

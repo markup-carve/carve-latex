@@ -27,6 +27,11 @@ const flag = (...names: string[]): string | undefined => {
 };
 const has = (name: string): boolean => argv.includes(name);
 const project = projectArgument >= 0 ? readProject(input, { includes: !has('--no-includes') }) : undefined;
+const requestedOutput = flag('--output', '-o') ?? project?.manifest.output;
+if (requestedOutput && /\.pdf$/i.test(requestedOutput) && !has('--pdf') && !flag('--bundle')) {
+  console.error(`Refusing to write LaTeX to ${requestedOutput}. Add --pdf to build a PDF, or pass --output with a .tex name.`);
+  process.exit(2);
+}
 const assetRoot = input === '-' ? process.cwd() : dirname(resolve(input));
 const cslBibliography = flag('--csl')?.split(',').filter(Boolean);
 let ast;
@@ -62,8 +67,10 @@ const documentClass = flag('--class'); const template = flag('--template'); cons
 const author = flag('--author'); const lang = flag('--lang'); const margin = flag('--margin'); const citeStyle = flag('--cite-style');
 const extraAssetRoots = flag('--asset-root')?.split(',').filter(Boolean).map((root) => resolve(root));
 const preset = flag('--preset') as PublishOptions['preset'];
+// The threshold is checked after the outputs are written, so the report of a failed build can be read.
+const { failOn: projectFailOn, ...projectOptions } = project?.publish ?? {};
 const options: PublishOptions = {
-  ...(project?.publish ?? {}),
+  ...projectOptions,
   ...(documentClass ? { documentClass: documentClass as DocumentClass } : {}),
   ...(template ? { template: resolve(template) } : {}),
   ...(title ? { title } : {}),
@@ -90,9 +97,8 @@ const options: PublishOptions = {
 };
 const base = input === '-' ? 'document' : basename(input, extname(input));
 const reportPath = flag('--report');
-const requestedOutput = flag('--output', '-o') ?? project?.manifest.output;
 const sarifPath = flag('--sarif');
-const failOn = flag('--fail-on') as 'normalized' | 'degraded' | 'dropped' | undefined;
+const failOn = flag('--fail-on') as PublishOptions['failOn'] ?? projectFailOn;
 const finishReport = (result: ReturnType<typeof renderAst>): void => {
   if (reportPath) writeFileSync(reportPath, `${JSON.stringify(result.report, null, 2)}\n`);
   if (sarifPath) writeFileSync(sarifPath, `${JSON.stringify(reportToSarif(result.report, input), null, 2)}\n`);

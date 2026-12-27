@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { compileCarve, readProject, renderAst, renderCarve } from '../dist/index.js';
+
+const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+const files = (contents) => {
+  const root = mkdtempSync(join(tmpdir(), 'carve-latex-publishing-'));
+  for (const [name, content] of Object.entries(contents)) writeFileSync(join(root, name), content);
+  return root;
+};
+const codes = (result) => result.report.diagnostics.map((item) => item.code);
+
+test('LaTeX is never written to a PDF path', () => {
+  const root = files({ 'one.crv': 'One\n', 'old.pdf': '%PDF old' });
+  const pdf = join(root, 'old.pdf');
+  writeFileSync(join(root, 'book.yml'), `version: 1\nchapters: [one.crv]\noutput: ${pdf}\n`);
+  for (const args of [['--project', join(root, 'book.yml')], [join(root, 'one.crv'), '-o', pdf], [join(root, 'one.crv'), '-o', join(root, 'NEW.PDF')]]) {
+    const result = run(...args);
+    assert.equal(result.status, 2);
+    assert.equal(result.stderr, `Refusing to write LaTeX to ${args.at(-1).endsWith('.yml') ? pdf : args.at(-1)}. Add --pdf to build a PDF, or pass --output with a .tex name.\n`);
+  }
+  assert.equal(readFileSync(pdf, 'utf8'), '%PDF old');
+  assert.ok(!existsSync(join(root, 'NEW.PDF')));
+  assert.equal(run('--project', join(root, 'book.yml'), '-o', join(root, 'book.tex')).status, 0);
+});
+
+test('a preset uses the heading commands of its document class', () => {
+  for (const preset of ['article', 'book', 'thesis', 'journal', 'technical-report']) {
+    const manifest = JSON.parse(readFileSync(new URL(`../templates/${preset}.manifest.json`, import.meta.url), 'utf8'));
+    const { value } = renderCarve('= Intro', { preset, title: 'T', author: 'A' });
+    assert.ok(value.includes(`\\${manifest.documentClass === 'article' ? 'section' : 'chapter'}{Intro}`), preset);
+  }
+  assert.ok(renderCarve('= Intro', { preset: 'book', title: 'T', documentClass: 'article' }).value.includes('\\section{Intro}'));
+});
+
+test('failOn stops the library at its threshold', () => {
+  const source = 'See </#Lost>.\n';
+  assert.throws(() => renderCarve(source, { failOn: 'degraded' }), /Fidelity threshold degraded was reached\./);
+  assert.throws(() => compileCarve(source, { failOn: 'degraded' }), /Fidelity threshold degraded was reached\./);
+  assert.deepEqual(codes(renderCarve(source, { failOn: 'dropped' })), ['crossref-unresolved']);
+});
+
+test('failOn in a project stops the build and still writes the report', () => {
+  const root = files({ 'one.crv': 'See </#Lost>.\n', 'book.yml': 'version: 1\nchapters: [one.crv]\npublish:\n  failOn: degraded\n' });
+  const manifest = join(root, 'book.yml'); const report = join(root, 'report.json');
+  const project = readProject(manifest);
+  assert.throws(() => renderAst(project.document, project.publish), /Fidelity threshold degraded/);
+  const result = run('--project', manifest, '-o', join(root, 'book.tex'), '--report', report);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, 'Fidelity threshold degraded was reached.\n');
+  assert.equal(JSON.parse(readFileSync(report, 'utf8')).summary.degraded, 1);
+  assert.equal(run('--project', manifest, '-o', join(root, 'book.tex'), '--fail-on', 'dropped').status, 0);
+});
+
+test('a snippet use that stays as source is reported', () => {
+  const result = renderCarve('See {{ $unknown }}.\n\n{$w}: {{ $w }}\n\n{{ $w }}\n');
+  assert.deepEqual(result.report.diagnostics.map((item) => [item.code, item.fidelity, item.source.line]), [['snippet-unresolved', 'degraded', 1], ['snippet-cycle', 'degraded', 3]]);
+  assert.throws(() => renderCarve('See {{ $unknown }}.\n', { strict: true }), /Strict publishing/);
+  const root = files({ 'a.crv': '{$v}: A\n', 'b.crv': '{$v}: B\n', 'c.crv': 'Use {{ $v }}.\n', 'book.yml': 'version: 1\nchapters: [a.crv, b.crv, c.crv]\n' });
+  assert.deepEqual(codes(renderAst(readProject(join(root, 'book.yml')).document)), ['snippet-unresolved']);
+});
+
+test('many other losses do not hide a snippet that stays as source', () => {
+  assert.ok(codes(renderCarve(`${'``` =html\n<b>\n```\n\n'.repeat(120)}{{ $u }}\n`)).includes('snippet-unresolved'));
+});
+
+test('every diagram language that prints as source is reported', () => {
+  for (const language of ['mermaid', 'plantuml', 'graphviz', 'dot', 'chart', 'vega', 'vega-lite']) {
+    assert.deepEqual(codes(renderCarve(`\`\`\`${language}\nx\n\`\`\`\n`)), ['diagram-source-degraded'], language);
+  }
+  assert.deepEqual(codes(renderCarve('```js\nx\n```\n')), []);
+});
