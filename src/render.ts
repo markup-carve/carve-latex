@@ -1109,19 +1109,22 @@ function readCsl(options: PublishOptions): Context['csl'] {
 
 /** The keys of the records in BibLaTeX source. A record inside a comment, a field or an unfinished entry is none. */
 function suppliedKeys(source: string): Set<string> {
-  const keys = new Set<string>(); const entry = /%[^\n]*|@\s*(\w+)\s*([{(])/g; const name = /\s*([^\s,={}]+)\s*,/y;
+  const keys = new Set<string>(); const entry = /%[^\r\n]*|@\s*(\w+)\s*([{(])/g; const name = /\s*([^\s,={}]+)\s*,/y;
   for (let match = entry.exec(source); match; match = entry.exec(source)) {
     if (!match[1]) continue;
-    const record = !/^(?:comment|string|preamble)$/i.test(match[1]); const closer = match[2] === '(' ? ')' : '}';
+    const kind = match[1].toLowerCase(); const record = !['comment', 'string', 'preamble'].includes(kind);
     name.lastIndex = entry.lastIndex;
     const key = record ? name.exec(source)?.[1] : undefined;
-    let at = entry.lastIndex, depth = 0, quoted = false;
+    let at = entry.lastIndex, depth = 0, round = 0, quoted = false;
     for (; at < source.length; at += 1) {
       const character = source[at];
-      if (depth === 0 && !quoted && character === closer) break;
-      if (character === '{') depth += 1;
-      else if (character === '}') depth -= 1;
-      else if (character === '"' && depth === 0 && record) quoted = !quoted;
+      if (character === '"' && depth === 0 && kind !== 'comment') quoted = !quoted;
+      else if (character === '{') depth += 1;
+      else if (character === '}') { if (depth === 0 && !quoted && match[2] === '{') break; depth -= 1; }
+      else if (match[2] === '(' && depth === 0 && !quoted) {
+        if (character === '(') round += 1;
+        else if (character === ')') { if (round === 0) break; round -= 1; }
+      }
     }
     if (at === source.length) break;
     if (key) keys.add(key);
