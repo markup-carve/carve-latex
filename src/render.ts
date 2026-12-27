@@ -226,7 +226,8 @@ function renderChildren(nodes: AstNode[], context: Context, blocks = false): str
   return blocks ? `${rendered.join('\n\n')}\n` : rendered.join('');
 }
 
-function renderBlock(node: AstNode, context: Context): string {
+function renderBlock(block: AstNode, context: Context): string {
+  const node = withImageWidth(block);
   // 0.2 has no figure node: a caption belongs to the block it describes (C2-A
   // caption slots on paragraph, block_quote, code_block, table and include).
   if (node.caption && node.type !== 'table' && node.type !== 'figure_group' && !context.inFigure) return figure(node, context);
@@ -441,18 +442,43 @@ function nested(name: 'quote' | 'verse' | 'description' | 'itemize' | 'enumerate
   } finally { context.depth.list -= 1; if (kind) context.depth[kind] -= 1; }
 }
 
+// What the standard classes print at each depth: "1.", "(a)", "i.", "A.".
+const DEFAULT_LABELS = ['1.', '(a)', 'i.', 'A.'];
+const COUNTER_FORMATS: Record<string, string> = { a: '\\alph', A: '\\Alph', i: '\\roman', I: '\\Roman' };
+const ROMAN: Array<[number, string]> = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
+
+/** The number of an ordered item in its list's style: 28 is "ab" or "xxviii"; 0 has no letters and stays "0". */
+function orderedNumber(value: number, style: string): string {
+  let text = '';
+  let rest = value;
+  if (/^a$/i.test(style)) for (; rest > 0; rest = Math.floor((rest - 1) / 26)) text = String.fromCharCode(97 + (rest - 1) % 26) + text;
+  else if (/^i$/i.test(style) && value < 4000) for (const [size, letters] of ROMAN) for (; rest >= size; rest -= size) text += letters;
+  return (/^[AI]$/.test(style) ? text.toUpperCase() : text) || String(value);
+}
+
 function list(node: AstNode, context: Context): string {
-  const listMarker = (node.marker as { kind?: string; start?: number } | undefined) ?? {};
+  const listMarker = (node.marker as { kind?: string; start?: number; style?: string; delimiter?: string } | undefined) ?? {};
   const ordered = listMarker.kind === 'ordered';
   const first = ordered && typeof listMarker.start === 'number' ? listMarker.start : 1;
+  const style = String(listMarker.style ?? '1'); const delimiter = String(listMarker.delimiter ?? '.');
+  // \alph stops the build past 26, and 0 or a Roman number past 3999 needs a decimal label.
+  const last = /^a$/i.test(style) ? 26 : /^i$/i.test(style) ? 3999 : Infinity;
+  const explicit = (value: number): boolean => last !== Infinity && (value < 1 || value > last);
   return nested(ordered ? 'enumerate' : 'itemize', node, context, (flat) => {
     const counter = ['enumi', 'enumii', 'enumiii', 'enumiv'][context.depth.enumerate - 1];
-    const start = !flat && first !== 1 ? `\\setcounter{${counter}}{${first - 1}}\n` : '';
-    return start + (node.children ?? []).map((item, index) => {
+    // An explicit label does not step the counter.
+    const start = !flat && first !== 1 && !explicit(first) ? `\\setcounter{${counter}}{${first - 1}}\n` : '';
+    const label = !flat && ordered && `${style}${delimiter}` !== DEFAULT_LABELS[context.depth.enumerate - 1]
+      ? `\\renewcommand{\\label${counter}}{${COUNTER_FORMATS[style] ?? '\\arabic'}{${counter}}${delimiter}}\n` : '';
+    return start + label + (node.children ?? []).map((item, index) => {
       const task = item.task as { mark?: string } | undefined;
-      const marker = task ? (task.mark && task.mark.trim() ? '$\\boxtimes$ ' : '$\\square$ ') : '';
+      const mark = task?.mark?.trim();
+      if (mark && mark !== 'x') diagnostic(context, item, 'task-state-normalized', `The task state "${mark}" prints as an open box.`, 'normalized');
+      const marker = task ? (mark === 'x' ? '$\\boxtimes$ ' : '$\\square$ ') : '';
       const content = `${marker}${listContent(item, context)}`;
-      return flat ? `\\par ${ordered ? `${first + index}. ` : '$\\bullet$ '}${content}` : `\\item ${content}`;
+      const number = (): string => `${orderedNumber(first + index, style)}${delimiter}`;
+      if (flat) return `\\par ${ordered ? `${number()} ` : '$\\bullet$ '}${content}`;
+      return ordered && explicit(first + index) ? `\\item[${number()}] ${content}` : `\\item ${content}`;
     }).join('\n');
   });
 }
@@ -511,7 +537,7 @@ function highlightCode(value: string, language: string): string {
   if (!supported.has(language)) return encodeLiteralBlock(value);
   const keywords = new Set(['as', 'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'def', 'do', 'else', 'enum', 'export', 'false', 'fn', 'for', 'from', 'function', 'if', 'impl', 'import', 'in', 'interface', 'let', 'match', 'mod', 'new', 'null', 'pub', 'return', 'self', 'static', 'struct', 'super', 'switch', 'this', 'throw', 'trait', 'true', 'try', 'type', 'use', 'var', 'void', 'where', 'while', 'yield']);
   return value.split('\n').map((line) => {
-    const tokens = line.match(/\/\/.*|#.*|--.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b|[^A-Za-z0-9_$]+/g) ?? [line];
+    const tokens = line.match(/\/\/.*|#.*|--.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b|[^A-Za-z0-9_$]+|[\w$]+/g) ?? [line];
     return tokens.map((token) => {
       const encoded = encodeLiteralBlock(token);
       if (/^(?:\/\/|#|--|\/\*)/.test(token)) return `\\textcolor{carvecomment}{${encoded}}`;
@@ -701,6 +727,14 @@ function resolveSpans(rows: AstNode[]): SpanSlot[][] {
   return grid;
 }
 
+/** An image paragraph whose width moved to the images that have none of their own. */
+function withImageWidth(node: AstNode): AstNode {
+  const width = node.type === 'paragraph' && node.role === 'image' ? attr(node, 'width') : undefined;
+  if (width === undefined) return node;
+  return { ...node, children: (node.children ?? []).map((child) => (child.type !== 'image' || attr(child, 'width') !== undefined ? child
+    : { ...child, attrs: { ...child.attrs, keyValues: [...Object.entries(attrs(child)), ['width', width]] } })) };
+}
+
 // A captioned block: an image paragraph (C2-A `role: "image"`) prints its
 // images, any other block prints itself, inside one floating figure.
 function figureBody(node: AstNode, context: Context): string {
@@ -726,7 +760,8 @@ function figureGroup(node: AstNode, context: Context): string {
   return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node) : ''}\n\\end{figure}`;
 }
 
-function figureTarget(node: AstNode, context: Context): string {
+function figureTarget(target: AstNode, context: Context): string {
+  const node = withImageWidth(target);
   const body = figureBody(node, context);
   const captionNodes = captionInlines(node.caption);
   if (!captionNodes) return anchored(node, body, context);
