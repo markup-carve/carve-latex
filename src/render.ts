@@ -226,7 +226,8 @@ function renderChildren(nodes: AstNode[], context: Context, blocks = false): str
   return blocks ? `${rendered.join('\n\n')}\n` : rendered.join('');
 }
 
-function renderBlock(node: AstNode, context: Context): string {
+function renderBlock(block: AstNode, context: Context): string {
+  const node = withImageWidth(block);
   // 0.2 has no figure node: a caption belongs to the block it describes (C2-A
   // caption slots on paragraph, block_quote, code_block, table and include).
   if (node.caption && node.type !== 'table' && node.type !== 'figure_group' && !context.inFigure) return figure(node, context);
@@ -441,18 +442,43 @@ function nested(name: 'quote' | 'verse' | 'description' | 'itemize' | 'enumerate
   } finally { context.depth.list -= 1; if (kind) context.depth[kind] -= 1; }
 }
 
+// What the standard classes print at each depth: "1.", "(a)", "i.", "A.".
+const DEFAULT_LABELS = ['1.', '(a)', 'i.', 'A.'];
+const COUNTER_FORMATS: Record<string, string> = { a: '\\alph', A: '\\Alph', i: '\\roman', I: '\\Roman' };
+const ROMAN: Array<[number, string]> = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
+
+/** The number of an ordered item in its list's style: 28 is "ab" or "xxviii"; 0 has no letters and stays "0". */
+function orderedNumber(value: number, style: string): string {
+  let text = '';
+  let rest = value;
+  if (/^a$/i.test(style)) for (; rest > 0; rest = Math.floor((rest - 1) / 26)) text = String.fromCharCode(97 + (rest - 1) % 26) + text;
+  else if (/^i$/i.test(style) && value < 4000) for (const [size, letters] of ROMAN) for (; rest >= size; rest -= size) text += letters;
+  return (/^[AI]$/.test(style) ? text.toUpperCase() : text) || String(value);
+}
+
 function list(node: AstNode, context: Context): string {
-  const listMarker = (node.marker as { kind?: string; start?: number } | undefined) ?? {};
+  const listMarker = (node.marker as { kind?: string; start?: number; style?: string; delimiter?: string } | undefined) ?? {};
   const ordered = listMarker.kind === 'ordered';
   const first = ordered && typeof listMarker.start === 'number' ? listMarker.start : 1;
+  const style = String(listMarker.style ?? '1'); const delimiter = String(listMarker.delimiter ?? '.');
+  // \alph stops the build past 26, and 0 or a Roman number past 3999 needs a decimal label.
+  const last = /^a$/i.test(style) ? 26 : /^i$/i.test(style) ? 3999 : Infinity;
+  const explicit = (value: number): boolean => last !== Infinity && (value < 1 || value > last);
   return nested(ordered ? 'enumerate' : 'itemize', node, context, (flat) => {
     const counter = ['enumi', 'enumii', 'enumiii', 'enumiv'][context.depth.enumerate - 1];
-    const start = !flat && first !== 1 ? `\\setcounter{${counter}}{${first - 1}}\n` : '';
-    return start + (node.children ?? []).map((item, index) => {
+    // An explicit label does not step the counter.
+    const start = !flat && first !== 1 && !explicit(first) ? `\\setcounter{${counter}}{${first - 1}}\n` : '';
+    const label = !flat && ordered && `${style}${delimiter}` !== DEFAULT_LABELS[context.depth.enumerate - 1]
+      ? `\\renewcommand{\\label${counter}}{${COUNTER_FORMATS[style] ?? '\\arabic'}{${counter}}${delimiter}}\n` : '';
+    return start + label + (node.children ?? []).map((item, index) => {
       const task = item.task as { mark?: string } | undefined;
-      const marker = task ? (task.mark && task.mark.trim() ? '$\\boxtimes$ ' : '$\\square$ ') : '';
+      const mark = task?.mark?.trim();
+      if (mark && mark !== 'x') diagnostic(context, item, 'task-state-normalized', `The task state "${mark}" prints as an open box.`, 'normalized');
+      const marker = task ? (mark === 'x' ? '$\\boxtimes$ ' : '$\\square$ ') : '';
       const content = `${marker}${listContent(item, context)}`;
-      return flat ? `\\par ${ordered ? `${first + index}. ` : '$\\bullet$ '}${content}` : `\\item ${content}`;
+      const number = (): string => `${orderedNumber(first + index, style)}${delimiter}`;
+      if (flat) return `\\par ${ordered ? `${number()} ` : '$\\bullet$ '}${content}`;
+      return ordered && explicit(first + index) ? `\\item[${number()}] ${content}` : `\\item ${content}`;
     }).join('\n');
   });
 }
@@ -511,7 +537,7 @@ function highlightCode(value: string, language: string): string {
   if (!supported.has(language)) return encodeLiteralBlock(value);
   const keywords = new Set(['as', 'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'def', 'do', 'else', 'enum', 'export', 'false', 'fn', 'for', 'from', 'function', 'if', 'impl', 'import', 'in', 'interface', 'let', 'match', 'mod', 'new', 'null', 'pub', 'return', 'self', 'static', 'struct', 'super', 'switch', 'this', 'throw', 'trait', 'true', 'try', 'type', 'use', 'var', 'void', 'where', 'while', 'yield']);
   return value.split('\n').map((line) => {
-    const tokens = line.match(/\/\/.*|#.*|--.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b|[^A-Za-z0-9_$]+/g) ?? [line];
+    const tokens = line.match(/\/\/.*|#.*|--.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*\b|[^A-Za-z0-9_$]+|[\w$]+/g) ?? [line];
     return tokens.map((token) => {
       const encoded = encodeLiteralBlock(token);
       if (/^(?:\/\/|#|--|\/\*)/.test(token)) return `\\textcolor{carvecomment}{${encoded}}`;
@@ -612,7 +638,7 @@ function table(node: AstNode, context: Context): string {
   const rows = groups.flatMap((group) => withSpanMarkers((group.children ?? []).filter((row) => row.type === 'table_row')));
   for (const item of [...(node.children ?? []), ...groups.flatMap((group) => group.children ?? [])]) if (item.type === 'comment') renderBlock(item, context);
   const columns = Math.max(1, ...rows.map((row) => (row.children ?? []).length));
-  const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.resolvedValign ?? column.valign }));
+  const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.valign ?? column.resolvedValign }));
   const headRows = groups.filter((group) => group.type === 'table_head').reduce((count, group) => count + (group.children ?? []).filter((row) => row.type === 'table_row').length, 0);
   // CARVE-P12-040: only a head-row header cell, or an aligned placeholder in a
   // head row, sets its own physical column's default; a body cell's symbols stay local.
@@ -620,6 +646,7 @@ function table(node: AstNode, context: Context): string {
   rows.slice(0, headRows).forEach((row) => (row.children ?? []).forEach((cell, index) => {
     const align = alignmentName(cell.align);
     if (align && index < columns && (cell.header === true || cell.span !== undefined)) alignmentNames[index] = align;
+    if (cell.valign !== undefined && columnsMetadata[index] && (cell.header === true || cell.span !== undefined)) columnsMetadata[index]!.valign = cell.valign;
   }));
   const columnSpecs = alignmentNames.map((name, index) => columnSpec(name, columnsMetadata[index]));
   const spans = resolveSpans(rows);
@@ -673,50 +700,51 @@ function columnSpec(align: string | undefined, column: Record<string, unknown> |
 
 type SpanSlot = { rowspan: number; colspan: number; covered?: 'row' | 'column' };
 
+/** The widest span HTML allows, and the most cells the spans of one row group may add. */
+const MAX_COLSPAN = 1000; const MAX_SPAN_CELLS = 100_000;
+
 /**
  * The rows of one group with a marker cell for every slot an imported span
- * covers. Such a span has a count and no markers (C2-A-093); with them, each
- * cell stands at its own column.
+ * covers. Such a table has counts and no markers (C2-A-093); with them, each
+ * cell stands at its own column. Rows with markers of their own stay as they are.
  */
 function withSpanMarkers(rows: AstNode[]): AstNode[] {
-  if (!rows.some((row) => (row.children ?? []).some((cell) => Number(cell.colspan ?? 1) > 1 || Number(cell.rowspan ?? 1) > 1))) return rows;
-  const filler = (count: number, span?: 'rowspan' | 'colspan'): AstNode[] => Array.from({ length: count }, () => ({ type: 'table_cell', children: [], ...(span && { span }) }));
-  // Spans from above by first column. The first row below decides whether markers spell the span or its count does.
-  const above: Array<{ rows: number; width: number; counted: boolean; spelled?: boolean } | undefined> = [];
-  return rows.map((row) => {
-    const authored = row.children ?? [];
-    const cells: AstNode[] = [];
-    const started: typeof above = [];
-    /** Fills the slots covered from above; returns how many more slots `next` covers without markers of their own. */
-    const cover = (next?: AstNode, index = 0): number => {
-      for (let held = above[cells.length]; held; held = above[cells.length]) {
-        const column = cells.length;
-        held.spelled ??= next?.span === 'rowspan';
-        held.rows -= 1;
-        if (held.rows === 0 || (held.spelled && next?.span !== 'rowspan')) above[column] = undefined;
-        // Markers may spell the other columns too, unless the width came from a count.
-        if (held.spelled) return next?.span === 'rowspan' && (held.counted || authored[index + 1]?.span === undefined) ? held.width - 1 : 0;
-        cells.push(...filler(held.width, 'rowspan'));
-      }
-      return 0;
+  const all = rows.flatMap((row) => row.children ?? []);
+  if (all.some((cell) => cell.span !== undefined) || !all.some((cell) => Number(cell.colspan ?? 1) > 1 || Number(cell.rowspan ?? 1) > 1)) return rows;
+  let added = 0;
+  // Spans from above by first column.
+  const above: Array<{ rows: number; width: number } | undefined> = [];
+  const result: AstNode[] = [];
+  for (const row of rows) {
+    const cells: AstNode[] = []; const started: typeof above = [];
+    const fill = (count: number, span?: 'rowspan' | 'colspan') => {
+      added += count;
+      for (let index = 0; index < count && added <= MAX_SPAN_CELLS; index += 1) cells.push({ type: 'table_cell', children: [], ...(span && { span }) });
     };
-    authored.forEach((cell, index) => {
-      const unmarked = cover(cell, index);
-      const column = cells.length;
+    const pass = (column: number) => {
+      const held = above[column];
+      if (held && (held.rows -= 1) === 0) above[column] = undefined;
+      return held;
+    };
+    const cover = () => {
+      for (let held = pass(cells.length); held && added <= MAX_SPAN_CELLS; held = pass(cells.length)) fill(held.width, 'rowspan');
+    };
+    for (const cell of row.children ?? []) {
+      cover();
+      const column = cells.length; const width = Math.min(MAX_COLSPAN, Number(cell.colspan ?? 1));
       cells.push(cell);
-      if (cell.span !== undefined) { cells.push(...filler(unmarked, 'rowspan')); return; }
-      let marked = 0;
-      while (authored[index + 1 + marked]?.span === 'colspan') marked += 1;
-      // 1000 is the widest span HTML allows.
-      const width = marked > 0 ? marked + 1 : Math.min(1000, Number(cell.colspan ?? 1));
-      if (marked === 0) cells.push(...filler(width - 1, 'colspan'));
-      if (Number(cell.rowspan ?? 1) > 1) started[column] = { rows: Number(cell.rowspan) - 1, width, counted: marked === 0 };
-    });
-    while (cells.length < above.length) { if (above[cells.length]) cover(); else cells.push(...filler(1)); }
+      fill(width - 1, 'colspan');
+      // A span from above that this cell lies over ends no later for it.
+      for (let next = column + 1; next < cells.length; next += 1) pass(next);
+      if (Number(cell.rowspan ?? 1) > 1) started[column] = { rows: Number(cell.rowspan) - 1, width };
+    }
+    while (cells.length < above.length && added <= MAX_SPAN_CELLS) { if (above[cells.length]) cover(); else fill(1); }
+    if (added > MAX_SPAN_CELLS) return rows;
     started.forEach((held, column) => { above[column] = held; });
     while (above.length > 0 && !above[above.length - 1]) above.length -= 1;
-    return { ...row, children: cells };
-  });
+    result.push({ ...row, children: cells });
+  }
+  return result;
 }
 
 // The PART 9 §13 T5 walk as carve-js runs it: a marker with no origin, or whose span would cover another cell, stays a cell.
@@ -748,6 +776,14 @@ function resolveSpans(rows: AstNode[]): SpanSlot[][] {
   return grid;
 }
 
+/** An image paragraph whose width moved to the images that have none of their own. */
+function withImageWidth(node: AstNode): AstNode {
+  const width = node.type === 'paragraph' && node.role === 'image' ? attr(node, 'width') : undefined;
+  if (width === undefined) return node;
+  return { ...node, children: (node.children ?? []).map((child) => (child.type !== 'image' || attr(child, 'width') !== undefined ? child
+    : { ...child, attrs: { ...child.attrs, keyValues: [...Object.entries(attrs(child)), ['width', width]] } })) };
+}
+
 // A captioned block: an image paragraph (C2-A `role: "image"`) prints its
 // images, any other block prints itself, inside one floating figure.
 function figureBody(node: AstNode, context: Context): string {
@@ -773,7 +809,8 @@ function figureGroup(node: AstNode, context: Context): string {
   return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node) : ''}\n\\end{figure}`;
 }
 
-function figureTarget(node: AstNode, context: Context): string {
+function figureTarget(target: AstNode, context: Context): string {
+  const node = withImageWidth(target);
   const body = figureBody(node, context);
   const captionNodes = captionInlines(node.caption);
   if (!captionNodes) return anchored(node, body, context);
