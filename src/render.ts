@@ -1,3 +1,4 @@
+import { decodeTree, writeWithDiagnostics } from '@markup-carve/carve';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -235,7 +236,8 @@ function renderBlock(node: AstNode, context: Context): string {
     case 'frontmatter': case 'footnote': case 'link_reference_definition': case 'abbreviation_def': case 'citation_definition': case 'snippet_definition': return '';
     case 'heading': return heading(node, context);
     case 'paragraph': case 'cell_paragraph': return renderChildren(node.children ?? [], context);
-    case 'section': case 'include': return renderChildren(node.children ?? [], context, true);
+    case 'include': if (!node.children) return unresolvedInclude(node, context); return renderChildren(node.children, context, true);
+    case 'section': return renderChildren(node.children ?? [], context, true);
     case 'block_quote': return nested('quote', node, context, () => openedByHeading(node, renderChildren(node.children ?? [], context, true).trim()));
     case 'list': return list(node, context);
     case 'definition_list': return definitionList(node, context);
@@ -774,6 +776,13 @@ function div(node: AstNode, context: Context): string {
   if (THEOREM_KINDS.includes(name)) return environment(name, body(), title ? `[{${title}}]` : '');
   diagnostic(context, node, 'container-flattened', `Container ${name || 'div'} was flattened without its visual wrapper.`, 'degraded');
   return body();
+}
+
+/** An include nothing expanded prints as its directive, as the HTML writer does. */
+function unresolvedInclude(node: AstNode, context: Context): string {
+  diagnostic(context, node, 'include-unresolved', `The include "${String(node.path ?? '')}" was not expanded, so its directive is written as text.`, 'degraded');
+  const directive = Object.fromEntries(['type', 'path', 'section', 'options', 'invalid'].filter((key) => node[key] !== undefined).map((key) => [key, node[key]]));
+  return escapeLatex(writeWithDiagnostics(decodeTree(JSON.stringify({ type: 'document', astVersion: '3.0', children: [directive] }))).source.trim());
 }
 
 // A generated-content placement (`::: toc`, `::: footnotes`, ...). Footnotes

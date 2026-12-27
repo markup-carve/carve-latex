@@ -37,6 +37,7 @@ carve ast paper.crv | carve-latex - --from-json \
   --output paper.tex --report fidelity.json
 carve-latex paper.crv --strict --output paper.tex
 carve-latex trusted.crv --allow-raw-latex --pdf
+carve-latex book.crv --no-includes --output book.tex
 carve-latex --project book.carve-latex.yml --bundle dist/book --quality-gate
 carve-latex paper.crv --pdfa --tagged-pdf --pdf
 carve-latex paper.crv --asset-root ../shared/figures --pdf
@@ -44,6 +45,8 @@ carve-latex paper.crv --csl library.json --doi 10.1000/example --pdf
 ```
 
 LaTeX is the default output. Compilation never enables shell escape. `SOURCE_DATE_EPOCH`, a UTC build environment and deterministic command ordering support reproducible builds.
+
+A file given by name expands its `{{ path }}` includes. A target must lie in the directory of that file or below it, and a nested path resolves against the file that wrote it. A directive that cannot expand is printed as written. It is also reported on stderr with its reason, and in the fidelity report as `include-unresolved`, so `--strict` refuses it. `--no-includes` turns expansion off. Standard input and `renderCarve()` have no directory to read from, so they print every directive and report it.
 
 ## Publishing metadata
 
@@ -139,7 +142,7 @@ chapters: [front.crv, chapters/one.crv]
 includeRoot: /srv/book
 ```
 
-`readProject()` and `watchProject()` provide dependency-aware project loading and rebuild hooks. `readProject()` returns the files expansion read as `includeDependencies`, and `watchProject()` rebuilds when one of them changes; a target that never resolved has no directory behind it, so creating a missing file still needs a manual rebuild. `--bundle` writes the PDF, editable TeX, fidelity report, build commands, quality results, and SHA-256 manifest together.
+`readProject()` and `watchProject()` provide dependency-aware project loading and rebuild hooks. `readProject()` returns the files expansion read as `includeDependencies`, and `watchProject()` rebuilds when one of them changes; a target that never resolved has no directory behind it, so creating a missing file still needs a manual rebuild. Each rebuild refreshes the list of watched files, so a chapter added to the manifest is watched as well. `--bundle` writes the PDF, editable TeX, fidelity report, build commands, quality results, and SHA-256 manifest together.
 
 With explicit `--render-diagrams`, PDF compilation renders Mermaid, PlantUML, Graphviz/DOT, Vega and Vega-Lite fences when their respective local tools (`mmdc`, `plantuml`, `dot`, `vg2svg`/`vl2svg`, and `rsvg-convert`) are available. The opt-in matters because these are external executables and may support their own include mechanisms. Missing tools leave readable source and a fidelity diagnostic; `carve-latex` itself contacts no diagram service.
 
@@ -161,7 +164,7 @@ Rendering returns the generated value and a versioned report:
 
 Every unsupported or target-specific construct is classified as `normalized`, `degraded`, or `dropped`; supported content is silent. Remote images are not downloaded implicitly. Non-LaTeX raw blocks are rendered visibly and diagnosed. Comments are intentionally dropped and diagnosed. `--strict` turns degradation or loss into a failed build.
 
-`--fail-on normalized|degraded|dropped` gives release pipelines a precise threshold. A diagnostic for content an include brought in carries `source.file`, the included file, and its line and column are counted in that file. `--sarif diagnostics.sarif` emits source-positioned diagnostics for code-scanning systems. SARIF results point at that file too. The report and project formats have JSON Schemas under `resources/`.
+`--fail-on normalized|degraded|dropped` gives release pipelines a precise threshold. A diagnostic for a project chapter or for content an include brought in carries `source.file`, the absolute path of that file, and its line and column are counted there. `--sarif diagnostics.sarif` emits source-positioned diagnostics for code-scanning systems. SARIF results point at that file too. The report and project formats have JSON Schemas under `resources/`.
 
 ## Library
 
@@ -180,6 +183,7 @@ The renderer consumes the canonical tree (AST contract 3.0) directly. It does no
 - LuaLaTeX runs with `--no-shell-escape`.
 - Remote and `data:` images are never fetched automatically.
 - Local images load only from the document's directory, or from the project directory and `includeRoot` in a project. Symlinks are followed before the check. An image elsewhere is dropped and reported as `image-outside-root`; add its directory with `--asset-root A,B`, or set the `assetRoots` option (absolute paths) in the library or a project's `publish` settings. `assetRoots` replaces the default, and an empty list refuses every local image.
+- Includes read only files in the document's directory, or in the project directory or `includeRoot` in a project. Any text file there can be included, so use `--no-includes` for an untrusted document that sits next to private files.
 - TeX-sensitive authored text, URLs, labels and index entries are escaped separately.
 - Code and inert raw blocks are emitted as character tokens, so environment delimiters cannot escape into executable TeX.
 - Potentially executable TeX primitives in math are degraded to visible text and reported.
