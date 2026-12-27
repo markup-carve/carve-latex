@@ -47,6 +47,12 @@ export function safeLabel(value: string): string {
   return label || 'untitled';
 }
 
+/** A citation key as BibLaTeX can read it: unchanged unless it holds a character that Biber or TeX refuses. */
+export function citationKey(value: string): string {
+  // Biber reads a lone `*` as every entry.
+  return value !== '*' && /^[\p{L}\p{M}\p{N}:._+/@*!?;<>|-]+$/u.test(value) ? value : safeLabel(value);
+}
+
 export function escapeIndex(value: string): string {
   return escapeLatex(value).replace(/[!@|]/g, (character) => `"${character}`);
 }

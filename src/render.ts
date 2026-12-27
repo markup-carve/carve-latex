@@ -4,10 +4,10 @@ import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { insideAssetRoots } from './asset-roots.js';
 import { fragment, nodeId, walk } from './chapters.js';
-import { bibField, bibVerbatim, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
+import { bibField, bibVerbatim, citationKey, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
 import { metadataOptions, readMetadata } from './metadata.js';
 import { applyTemplate, DEFAULT_TEMPLATE } from './template.js';
-import { CITE_EXTENSION, cslToBiblatex } from './citations.js';
+import { CITE_EXTENSION, cslEntries, cslIds } from './citations.js';
 import { DIAGRAM_LANGUAGES } from './assets.js';
 import { reportFails } from './diagnostics.js';
 import { expandSnippets } from './snippets.js';
@@ -21,8 +21,15 @@ type Context = {
   label: (id: string, name?: string) => string;
   inFigure?: boolean;
   inTable?: boolean;
+  /** The BibLaTeX key of each cited key. */
   citations: Map<string, string>;
+  /** Names a changed citation key may not take. */
+  citationNames: () => Set<string>;
+  /** The keys in the generated bibliography, which a citation may take but a numbered key may not. */
+  suppliedNames: Set<string>;
   citationDefinitions: Map<string, AstNode>;
+  /** The CSL JSON resources, undefined where a file cannot be read. */
+  csl: Array<{ file: string; items?: unknown; ids: string[] }>;
   abbreviations: Map<string, AstNode>;
   path: string[];
   /** Labels of the ids that links in the document point at. */
@@ -67,13 +74,16 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const invalidFrontmatter: AstNode[] = [];
   const metadata = readMetadata(document, (node) => invalidFrontmatter.push(node));
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
+  const repeatedNotes: AstNode[] = [];
   const { ids, targets, noteReferences } = survey(document);
   const label = allocateLabels(ids);
-  const context: Context = { options, diagnostics: [], notes: collectNotes(document, noteReferences), label,
-    citations: new Map(), citationDefinitions: citationDefinitions(document),
+  let names: Set<string> | undefined;
+  const context: Context = { options, diagnostics: [], notes: collectNotes(document, noteReferences, repeatedNotes), label,
+    citations: new Map(), csl: readCsl(options), citationNames: () => (names ??= citationNames(document, context)), suppliedNames: suppliedKeys(options.generatedBibliography ?? ''), citationDefinitions: citationDefinitions(document),
     abbreviations: collect(document, 'abbreviation_def', 'key'), path: [],
     linked: new Set([...targets].filter((target) => ids.has(target)).map((target) => label(target))), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
+  for (const node of repeatedNotes) diagnostic(context, node, 'duplicate-footnote-definition', `Footnote ${String(node.key)} is already defined, so this definition is not printed.`, 'dropped');
   const body = settleLinks(renderChildren(document.children ?? [], context, true), context);
   for (const [node, code, message] of failedSnippets) diagnostic(context, node, code, `${message}.`, 'degraded');
   prepareBibliography(context);
@@ -139,11 +149,17 @@ function allocateLabels(ids: Set<string>): Context['label'] {
 /** A footnote key belongs to the file that writes it, so two included files may each define `[^n]`. */
 function noteKey(node: AstNode): string { return `${String((node.pos as { file?: string } | undefined)?.file ?? '')}\0${String(node.key ?? '')}`; }
 
-function collectNotes(document: AstNode, references: AstNode[]): Notes {
+function collectNotes(document: AstNode, references: AstNode[], repeated: AstNode[]): Notes {
   const notes: Notes = { definitions: new Map(), shared: new Set(), labels: new Map(), boxed: false, inline: 0, references: 0, silent: false };
   visit(document, (node) => {
     if (node.type !== 'footnote' || typeof node.key !== 'string') return;
-    if (notes.definitions.has(noteKey(node))) return;
+    const known = notes.definitions.get(noteKey(node));
+    if (known) {
+      // A file included twice brings the same definition again.
+      const at = (note: AstNode): unknown => (note.pos as { startOffset?: number } | undefined)?.startOffset;
+      if (at(known) === undefined || at(known) !== at(node)) repeated.push(node);
+      return;
+    }
     notes.definitions.set(noteKey(node), node);
     if (!notes.definitions.has(node.key)) notes.definitions.set(node.key, node);
   });
@@ -1107,8 +1123,7 @@ function withHeldNotes(context: Context, render: () => string, lead = ''): strin
 }
 
 function citation(node: AstNode, context: Context): string {
-  const key = safeLabel(String(node.key ?? 'citation'));
-  context.citations.set(key, String(node.key ?? 'citation'));
+  const key = bibKey(String(node.key ?? 'citation'), context);
   const prefixValue = Array.isArray(node.prefix) ? renderChildren(node.prefix as AstNode[], context) : '';
   const locatorNode = node.locator as { label?: string; children?: AstNode[] } | undefined;
   const locatorText = Array.isArray(locatorNode?.children) ? renderChildren(locatorNode.children, context) : '';
@@ -1121,6 +1136,62 @@ function citation(node: AstNode, context: Context): string {
   return `\\${mode}${prefix}${suffix}{${key}}`;
 }
 
+/** Every name the document may cite, which a changed key must stay clear of. */
+function citationNames(document: AstNode, context: Context): Set<string> {
+  const names = new Set([...context.citationDefinitions.keys(), ...context.csl.flatMap(({ ids }) => ids)]);
+  walk(document, (node) => {
+    const key = node.name === 'cite' ? plain(node).trim() : node.name === CITE_EXTENSION ? (node.props as { key?: unknown } | undefined)?.key : node.type === 'citation' || (node.type === 'xref' && node.namespace === 'citation') ? node.key : undefined;
+    if (typeof key === 'string') names.add(key);
+  });
+  return names;
+}
+
+function readCsl(options: PublishOptions): Context['csl'] {
+  return (options.cslBibliography ?? []).map((file) => {
+    const path = options.assetRoot && !isAbsolute(file) ? resolve(options.assetRoot, file) : file;
+    try { const items: unknown = JSON.parse(readFileSync(path, 'utf8')); return { file, items, ids: cslIds(items) }; } catch { return { file, ids: [] }; }
+  });
+}
+
+/** The keys of the records in BibLaTeX source. A record inside a comment, a field or an unfinished entry is none. */
+function suppliedKeys(source: string): Set<string> {
+  const keys = new Set<string>(); const entry = /%[^\r\n]*|@\s*(\w+)\s*([{(])/g; const name = /\s*([^\s,={}]+)\s*,/y;
+  for (let match = entry.exec(source); match; match = entry.exec(source)) {
+    if (!match[1]) continue;
+    const kind = match[1].toLowerCase(); const record = !['comment', 'string', 'preamble'].includes(kind);
+    name.lastIndex = entry.lastIndex;
+    const key = record ? name.exec(source)?.[1] : undefined;
+    let at = entry.lastIndex, depth = 0, round = 0, quoted = false;
+    for (; at < source.length; at += 1) {
+      const character = source[at];
+      if (character === '"' && depth === 0 && kind !== 'comment') quoted = !quoted;
+      else if (character === '{') depth += 1;
+      else if (character === '}') { if (depth === 0 && !quoted && match[2] === '{') break; depth -= 1; }
+      else if (match[2] === '(' && depth === 0 && !quoted) {
+        if (character === '(') round += 1;
+        else if (character === ')') { if (round === 0) break; round -= 1; }
+      }
+    }
+    if (at === source.length) break;
+    if (key) keys.add(key);
+    entry.lastIndex = at + 1;
+  }
+  return keys;
+}
+
+/** The BibLaTeX key for a cited one: itself where BibLaTeX can read it, else a changed key no other citation has. */
+function bibKey(authored: string, context: Context): string {
+  const known = context.citations.get(authored);
+  if (known !== undefined) return known;
+  const base = citationKey(authored); let key = base;
+  if (key !== authored) {
+    for (let number = 2; context.citationNames().has(key) || (key !== base && context.suppliedNames.has(key)); number += 1) key = `${base}-${number}`;
+    context.citationNames().add(key);
+  }
+  context.citations.set(authored, key);
+  return key;
+}
+
 function citationGroup(node: AstNode, context: Context): string {
   const citations = (node.children ?? []).filter((child) => child.type === 'citation');
   if (citations.length === 0) return renderChildren(node.children ?? [], context);
@@ -1129,24 +1200,26 @@ function citationGroup(node: AstNode, context: Context): string {
 
 function prepareBibliography(context: Context): void {
   const entries: string[] = [];
-  const cslKeys = new Set<string>();
-  for (const file of context.options.cslBibliography ?? []) {
-    const path = context.options.assetRoot && !isAbsolute(file) ? resolve(context.options.assetRoot, file) : file;
+  const cited = [...context.citations];
+  for (const { file, items } of context.csl) {
     try {
-      const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-      for (const item of Array.isArray(parsed) ? parsed : [parsed]) if (item && typeof (item as { id?: unknown }).id === 'string') cslKeys.add(safeLabel((item as { id: string }).id));
-      entries.push(cslToBiblatex(parsed));
+      if (items === undefined) throw new Error('unreadable');
+      entries.push(cslEntries(items, (id) => bibKey(id, context)));
     }
     catch { diagnostic(context, { type: 'citation_definition' }, 'csl-import-degraded', `Could not import CSL JSON resource ${file}.`, 'degraded'); }
   }
-  if (context.citations.size === 0 && entries.length === 0 && !context.options.generatedBibliography) return;
-  for (const [key, authored] of context.citations) {
+  const supplied = [context.options.generatedBibliography ?? '', ...entries].join('\n\n');
+  const known = suppliedKeys(supplied);
+  if (cited.length === 0 && entries.length === 0 && !context.options.generatedBibliography) return;
+  for (const [authored, key] of cited) {
     const definition = context.citationDefinitions.get(authored);
-    if (!definition && cslKeys.has(key)) continue;
+    if (!definition && known.has(key)) continue;
     if (!definition) {
       if ((context.options.bibliography?.length ?? 0) === 0) {
         diagnostic(context, { type: 'citation' }, 'citation-unresolved', `Citation ${key} needs a definition or bibliography resource.`, 'degraded');
         entries.push(`@misc{${key},\n  author = {Unknown},\n  year = {n.d.},\n  note = {Unresolved Carve citation}\n}`);
+      } else if (key !== authored) {
+        diagnostic(context, { type: 'citation' }, 'citation-key-changed', `BibLaTeX cannot read the citation key "${authored}", so it is written as "${key}".`, 'degraded');
       }
       continue;
     }

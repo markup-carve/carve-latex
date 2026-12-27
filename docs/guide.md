@@ -95,6 +95,8 @@ Definitions go in a `bibliography` or `references` directive as a description li
 :::
 ```
 
+A key is written as it stands, so `DBLP:conf/icse/Doe20` and `foo+bar` match the entries in a `.bib` file. BibLaTeX cannot read a key with a space, a comma, a bracket or a character that is special in TeX. Such a key is written with `-` in place of those characters, and a `citation-key-changed` diagnostic reports it when only a `--bibliography` file could hold the entry.
+
 `carveExtensions()` returns the extension list for hosts that parse the source themselves.
 
 ## Publication features
