@@ -181,6 +181,15 @@ test('supplied records are told apart from comments, and a lone star is no key',
   assert.deepEqual(codes(renderCarve(':cite[k]', { generatedBibliography: '@misc(k, title={Real})' })), []);
 });
 
+test('chapters keep apart ids of characters a label cannot hold', () => {
+  const root = mkdtempSync(join(tmpdir(), 'carve-latex-ids-')); const source = '= 😃\n\n[here](#😃)\n';
+  writeFileSync(join(root, 'one.crv'), source); writeFileSync(join(root, 'two.crv'), source);
+  writeFileSync(join(root, 'book.yml'), 'version: 1\nchapters: [one.crv, two.crv]\n');
+  const { value } = renderAst(readProject(join(root, 'book.yml')).document, { standalone: false });
+  const labels = [...value.matchAll(/\\label\{([^}]*)\}/g)].map((match) => match[1]); const links = [...value.matchAll(/\\hyperref\[([^\]]*)\]/g)].map((match) => match[1]);
+  assert.equal(new Set(labels).size, 2); assert.deepEqual(links, labels);
+});
+
 test('a citation key of special characters does not take the entry of another key', () => {
   const real = (id) => cslToBiblatex({ id, title: `Real ${id}` });
   assert.deepEqual(codes(renderCarve(':cite[*]', { generatedBibliography: real('untitled') })), ['citation-unresolved']);
