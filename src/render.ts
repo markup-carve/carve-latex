@@ -8,8 +8,10 @@ import { bibField, bibVerbatim, encodeLiteralBlock, escapeIndex, escapeLatex, es
 import { metadataOptions, readMetadata } from './metadata.js';
 import { applyTemplate, DEFAULT_TEMPLATE } from './template.js';
 import { CITE_EXTENSION, cslToBiblatex } from './citations.js';
+import { DIAGRAM_LANGUAGES } from './assets.js';
+import { reportFails } from './diagnostics.js';
 import { expandSnippets } from './snippets.js';
-import type { AstNode, PublishOptions, PublishingDiagnostic, RenderResult } from './types.js';
+import type { AstNode, DocumentClass, PublishOptions, PublishingDiagnostic, RenderResult } from './types.js';
 
 type Context = {
   options: Required<Pick<PublishOptions, 'documentClass' | 'paper' | 'margin' | 'numberedHeadings' | 'tableOfContents' | 'index' | 'glossaries'>> & PublishOptions;
@@ -60,7 +62,8 @@ const BLOCK_TYPES = new Set(['document', 'heading', 'paragraph', 'block_quote', 
 
 export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderResult {
   if (tree.type !== 'document') throw new TypeError(`Expected a Carve document AST, got ${tree.type}`);
-  const document = { ...tree, children: spliceIncludes(expandSnippets(tree, supplied).children ?? []) };
+  const failedSnippets: Array<[AstNode, string, string]> = [];
+  const document = { ...tree, children: spliceIncludes(expandSnippets(tree, supplied, (...failure) => failedSnippets.push(failure)).children ?? []) };
   const invalidFrontmatter: AstNode[] = [];
   const metadata = readMetadata(document, (node) => invalidFrontmatter.push(node));
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
@@ -72,6 +75,7 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
     linked: new Set([...targets].filter((target) => ids.has(target)).map((target) => label(target))), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
   const body = settleLinks(renderChildren(document.children ?? [], context, true), context);
+  for (const [node, code, message] of failedSnippets) diagnostic(context, node, code, `${message}.`, 'degraded');
   prepareBibliography(context);
   prepareGlossary(context);
   validatePreset(context, document);
@@ -83,11 +87,9 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   }
   const summary = { preserved: 0, normalized: 0, degraded: 0, dropped: 0 };
   for (const item of context.diagnostics) summary[item.fidelity] += 1;
-  return {
-    value,
-    metadata,
-    report: { schemaVersion: 2, sourceFormat: 'carve-ast', targetFormat: 'latex', diagnostics: context.diagnostics, summary },
-  };
+  const report: RenderResult['report'] = { schemaVersion: 2, sourceFormat: 'carve-ast', targetFormat: 'latex', diagnostics: context.diagnostics, summary };
+  if (options.failOn !== undefined && reportFails(report, options.failOn)) throw new Error(`Fidelity threshold ${options.failOn} was reached.`);
+  return { value, metadata, report };
 }
 
 /** The nodes with the content of every expanded include in its place. An id on an include stays on an empty one next to that content. */
@@ -200,9 +202,10 @@ function validatePreset(context: Context, document: AstNode): void {
 
 function defaults(options: PublishOptions): Context['options'] {
   const { preset: ignoredPreset, citeStyle: ignoredCiteStyle, ...safeOptions } = options;
-  const documentClass = ['article', 'report', 'book', 'thesis'].includes(String(options.documentClass)) ? options.documentClass! : 'article';
   const paper = ['a4paper', 'letterpaper'].includes(String(options.paper)) ? options.paper! : 'a4paper';
   const preset = ['article', 'book', 'thesis', 'journal', 'technical-report'].includes(String(options.preset)) ? options.preset : undefined;
+  const presetClass = preset ? (JSON.parse(readFileSync(new URL(`../templates/${preset}.manifest.json`, import.meta.url), 'utf8')) as { documentClass: DocumentClass }).documentClass : 'article';
+  const documentClass = ['article', 'report', 'book', 'thesis'].includes(String(options.documentClass)) ? options.documentClass! : presetClass;
   const margin = /^\d+(?:\.\d+)?(?:mm|cm|in|pt)$/.test(String(options.margin ?? '')) ? options.margin! : '25mm';
   return {
     ...safeOptions, documentClass, paper, margin, ...(preset ? { preset } : {}),
@@ -606,7 +609,7 @@ function codeBlock(node: AstNode, context: Context): string {
   const payload = String(node.value ?? plain(node));
   const value = payload.endsWith('\n') ? payload.slice(0, -1) : payload;
   const languageName = String(node.syntax ?? '').toLowerCase();
-  const diagram = ['mermaid', 'chart', 'vega', 'plantuml'].includes(languageName);
+  const diagram = DIAGRAM_LANGUAGES.includes(languageName);
   if (diagram) {
     diagnostic(context, node, 'diagram-source-degraded', `${languageName} is printed as source; pre-render it to an image for publication.`, 'degraded');
   }
