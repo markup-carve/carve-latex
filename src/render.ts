@@ -43,6 +43,9 @@ type Notes = {
   inline: number;
   /** Set where TeX loses the text of every footnote: inside another footnote or a box. */
   boxed: boolean;
+  /** References rendered so far, and whether they print nothing, as in the short text of a caption. */
+  references: number;
+  silent: boolean;
 };
 
 // The braces keep a following `*` or `[` out of the command, and \leavevmode
@@ -115,7 +118,7 @@ function allocateLabels(ids: Set<string>): Context['label'] {
 function noteKey(node: AstNode): string { return `${String((node.pos as { file?: string } | undefined)?.file ?? '')}\0${String(node.key ?? '')}`; }
 
 function collectNotes(document: AstNode, references: AstNode[]): Notes {
-  const notes: Notes = { definitions: new Map(), shared: new Set(), labels: new Map(), boxed: false, inline: 0 };
+  const notes: Notes = { definitions: new Map(), shared: new Set(), labels: new Map(), boxed: false, inline: 0, references: 0, silent: false };
   visit(document, (node) => {
     if (node.type !== 'footnote' || typeof node.key !== 'string') return;
     if (notes.definitions.has(noteKey(node))) return;
@@ -342,7 +345,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'autolink': return `\\url{${escapeUrl(String(node.href ?? node.value ?? ''))}}`;
     case 'image': return inlineImage(node, context);
     case 'footnote_ref': return footnoteReference(node, context);
-    case 'inline_footnote': return printNote(node, context, false);
+    case 'inline_footnote': context.notes.references += 1; return context.notes.silent ? '' : printNote(node, context, false);
     case 'citation': return citation(node, context);
     case 'citation_group': return citationGroup(node, context);
     case 'xref': return xref(node, context);
@@ -638,22 +641,19 @@ function caption(nodes: AstNode[], context: Context): string {
 // The list of figures takes the short text. A footnote there breaks the build,
 // so a caption that has one gets a short text without it.
 function captionCommand(value: unknown, context: Context): string {
-  const nodes = captionInlines(value) ?? [];
+  const nodes = captionInlines(value) ?? []; const { notes } = context;
+  const before = notes.references;
   const inner = movingInlines(nodes, context, (items) => caption(items, context));
-  const short = shortCaption(value) ?? (nodes.some(hasFootnote) ? withoutFootnotes(nodes) : undefined);
-  return `\\caption${short ? `[{${movingInlines(short, context, (items) => caption(items, context)).text}}]` : ''}{${inner.text}}${inner.labels}`;
+  const short = shortCaption(value) ?? (notes.references > before ? nodes : undefined);
+  const outer = notes.silent; notes.silent = true;
+  try {
+    return `\\caption${short ? `[{${movingInlines(short, context, (items) => caption(items, context)).text}}]` : ''}{${inner.text}}${inner.labels}`;
+  } finally { notes.silent = outer; }
 }
 
 function isFootnote(node: AstNode): boolean { return node.type === 'inline_footnote' || node.type === 'footnote_ref'; }
 type RubyPair = { base?: AstNode[]; annotation?: AstNode[] };
 function hasFootnote(node: AstNode): boolean { return isFootnote(node) || [...(node.children ?? []), ...((node.pairs as RubyPair[] | undefined) ?? []).flatMap(({ base = [], annotation = [] }) => [...base, ...annotation])].some(hasFootnote); }
-function withoutFootnotes(nodes: AstNode[]): AstNode[] {
-  return nodes.filter((node) => !isFootnote(node)).map((node) => ({
-    ...node, ...(node.children && { children: withoutFootnotes(node.children) }),
-    ...(Array.isArray(node.pairs) && { pairs: (node.pairs as RubyPair[]).map(({ base, annotation }) => ({ ...(base && { base: withoutFootnotes(base) }), ...(annotation && { annotation: withoutFootnotes(annotation) }) })) }),
-  }));
-}
-
 function figureLabel(node: AstNode, context: Context): string {
   const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
   return id ? `\n\\label{${context.label(id)}}` : '';
@@ -937,6 +937,8 @@ function imageCommand(node: AstNode, context: Context): string {
 
 function footnoteReference(node: AstNode, context: Context): string {
   const { notes } = context; const definition = noteDefinition(node, notes);
+  notes.references += 1;
+  if (notes.silent) return '';
   if (!definition) { const key = String(node.key ?? ''); diagnostic(context, node, 'footnote-unresolved', `Footnote ${key} has no definition.`, 'degraded'); return escapeLatex(`[^${key}]`); }
   const placed = notes.labels.get(definition);
   return placed ? noteMark(placed) : printNote(definition, context, notes.shared.has(definition));

@@ -58,10 +58,11 @@ test('a held note leaves a highlight and a term, and a short caption takes none'
   assert.ok(tex(':: Term[^a]\n: Body\n\n[^a]: A[^b]\n\n[^b]: B\n').value.includes('\\item[Term\\textsuperscript{\\ref{fn:a}}]\\leavevmode\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:a}A\\textsuperscript{\\ref{fn:b}}}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:b}B} Body'));
   const text = (value) => ({ type: 'text', value }); const note = (value) => ({ type: 'inline_footnote', children: [text(value)] });
   const tree = parseCarve('![x](a.png)\n^ Cap\n');
-  const caption = tree.children[0].caption;
-  (Array.isArray(caption) ? caption : caption.children).push({ type: 'ruby', pairs: [{ base: [text('b'), note('one')], annotation: [text('t')] }] }, note('two'));
+  tree.children[0].caption.children[0].children.push({ type: 'ruby', pairs: [{ base: [text('b'), note('one')], annotation: [text('t')] }] },
+    { type: 'citation_group', children: [{ type: 'citation', key: 'k', suffix: [note('two')] }] });
   const { value } = renderAst(tree, { standalone: false });
-  assert.deepEqual([...value.matchAll(/\\ref\{([^}]*)\}/g)].map((match) => match[1]), [...value.matchAll(/\\label\{([^}]*)\}/g)].map((match) => match[1]), value);
+  const all = (pattern) => [...value.matchAll(pattern)].map((match) => match[1]);
+  assert.deepEqual([all(/\\ref\{([^}]*)\}/g), all(/footnotetext\{\\label\{([^}]*)\}/g)], [['fn:inline', 'fn:inline-2'], ['fn:inline', 'fn:inline-2']], value);
 });
 
 test('a title that is not printed takes no note with it', () => {
