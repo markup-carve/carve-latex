@@ -4,6 +4,7 @@ import { basename, dirname, extname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { compileAst, cslToBiblatex, fetchDoiCitation, parseCarve, publishBundle, readAst, readProject, renderAst, reportFails, reportToSarif, watchProject } from './index.js';
 import { readDocument } from './project.js';
+import { isFidelityThreshold } from './diagnostics.js';
 import type { DocumentClass, PublishOptions } from './types.js';
 
 const argv = process.argv.slice(2);
@@ -28,8 +29,13 @@ const flag = (...names: string[]): string | undefined => {
 const has = (name: string): boolean => argv.includes(name);
 const project = projectArgument >= 0 ? readProject(input, { includes: !has('--no-includes') }) : undefined;
 const requestedOutput = flag('--output', '-o') ?? project?.manifest.output;
-if (requestedOutput && /\.pdf$/i.test(requestedOutput) && !has('--pdf') && !flag('--bundle')) {
+if (requestedOutput && /\.pdf$/i.test(resolve(requestedOutput)) && !has('--pdf') && !flag('--bundle')) {
   console.error(`Refusing to write LaTeX to ${requestedOutput}. Add --pdf to build a PDF, or pass --output with a .tex name.`);
+  process.exit(2);
+}
+const failOn = flag('--fail-on') as PublishOptions['failOn'] ?? project?.publish.failOn;
+if (failOn !== undefined && !isFidelityThreshold(failOn)) {
+  console.error(`Unknown fidelity threshold ${String(failOn)}. Use normalized, degraded, or dropped.`);
   process.exit(2);
 }
 const assetRoot = input === '-' ? process.cwd() : dirname(resolve(input));
@@ -68,7 +74,7 @@ const author = flag('--author'); const lang = flag('--lang'); const margin = fla
 const extraAssetRoots = flag('--asset-root')?.split(',').filter(Boolean).map((root) => resolve(root));
 const preset = flag('--preset') as PublishOptions['preset'];
 // The threshold is checked after the outputs are written, so the report of a failed build can be read.
-const { failOn: projectFailOn, ...projectOptions } = project?.publish ?? {};
+const { failOn: checkedLater, ...projectOptions } = project?.publish ?? {};
 const options: PublishOptions = {
   ...projectOptions,
   ...(documentClass ? { documentClass: documentClass as DocumentClass } : {}),
@@ -98,7 +104,6 @@ const options: PublishOptions = {
 const base = input === '-' ? 'document' : basename(input, extname(input));
 const reportPath = flag('--report');
 const sarifPath = flag('--sarif');
-const failOn = flag('--fail-on') as PublishOptions['failOn'] ?? projectFailOn;
 const finishReport = (result: ReturnType<typeof renderAst>): void => {
   if (reportPath) writeFileSync(reportPath, `${JSON.stringify(result.report, null, 2)}\n`);
   if (sarifPath) writeFileSync(sarifPath, `${JSON.stringify(reportToSarif(result.report, input), null, 2)}\n`);
@@ -122,7 +127,8 @@ try {
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
+  // Exiting here would cut off output that a slow pipe has not taken yet.
+  process.exitCode = 1;
 }
 
 function usage(status: number): never {

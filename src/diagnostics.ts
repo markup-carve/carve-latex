@@ -1,4 +1,4 @@
-import type { PublishingReport } from './types.js';
+import type { PublishingReport, PublishOptions } from './types.js';
 
 export function reportToSarif(report: PublishingReport, source = 'document.crv'): object {
   return { version: '2.1.0', $schema: 'https://json.schemastore.org/sarif-2.1.0.json', runs: [{
@@ -8,7 +8,12 @@ export function reportToSarif(report: PublishingReport, source = 'document.crv')
   }] };
 }
 
+export function isFidelityThreshold(value: unknown): value is NonNullable<PublishOptions['failOn']> {
+  return value === 'normalized' || value === 'degraded' || value === 'dropped';
+}
+
 export function reportFails(report: PublishingReport, threshold: 'normalized' | 'degraded' | 'dropped'): boolean {
+  if (!isFidelityThreshold(threshold)) throw new TypeError(`Unknown fidelity threshold ${String(threshold)}. Use normalized, degraded, or dropped.`);
   const ranks = { preserved: 0, normalized: 1, degraded: 2, dropped: 3 };
   return report.diagnostics.some((item) => ranks[item.fidelity] >= ranks[threshold]);
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +21,7 @@ test('LaTeX is never written to a PDF path', () => {
   const root = files({ 'one.crv': 'One\n', 'old.pdf': '%PDF old' });
   const pdf = join(root, 'old.pdf');
   writeFileSync(join(root, 'book.yml'), `version: 1\nchapters: [one.crv]\noutput: ${pdf}\n`);
-  for (const args of [['--project', join(root, 'book.yml')], [join(root, 'one.crv'), '-o', pdf], [join(root, 'one.crv'), '-o', join(root, 'NEW.PDF')]]) {
+  for (const args of [['--project', join(root, 'book.yml')], [join(root, 'one.crv'), '-o', pdf], [join(root, 'one.crv'), '-o', join(root, 'NEW.PDF')], [join(root, 'one.crv'), '-o', `${pdf}/`]]) {
     const result = run(...args);
     assert.equal(result.status, 2);
     assert.equal(result.stderr, `Refusing to write LaTeX to ${args.at(-1).endsWith('.yml') ? pdf : args.at(-1)}. Add --pdf to build a PDF, or pass --output with a .tex name.\n`);
@@ -56,6 +57,32 @@ test('failOn in a project stops the build and still writes the report', () => {
   assert.equal(result.stderr, 'Fidelity threshold degraded was reached.\n');
   assert.equal(JSON.parse(readFileSync(report, 'utf8')).summary.degraded, 1);
   assert.equal(run('--project', manifest, '-o', join(root, 'book.tex'), '--fail-on', 'dropped').status, 0);
+});
+
+test('an unknown threshold is refused instead of ignored', () => {
+  const root = files({ 'one.crv': 'See </#Lost>.\n', 'bad.yml': 'version: 1\nchapters: [one.crv]\npublish:\n  failOn: degrade\n' });
+  for (const args of [['--project', join(root, 'bad.yml')], [join(root, 'one.crv'), '--fail-on', 'degrade']]) {
+    const result = run(...args);
+    assert.deepEqual([result.status, result.stdout, result.stderr], [2, '', 'Unknown fidelity threshold degrade. Use normalized, degraded, or dropped.\n']);
+  }
+  assert.throws(() => renderCarve('A', { failOn: 'degrade' }), /Unknown fidelity threshold degrade/);
+});
+
+test('a failed threshold does not cut off piped output', async () => {
+  const root = files({ 'one.crv': `See </#Lost>.\n\n${'word '.repeat(200_000)}end-of-text\n` });
+  const child = spawn(process.execPath, [cli, join(root, 'one.crv'), '--fail-on', 'degraded'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const closed = once(child, 'close');
+  await new Promise((done) => { setTimeout(done, 500); });
+  let output = '';
+  for await (const chunk of child.stdout) output += chunk;
+  assert.match(output, /end-of-text/);
+  assert.deepEqual((await closed)[0], 1);
+});
+
+test('snippets past the derived text budget are reported', () => {
+  const source = `{$s}: ${'x '.repeat(15_000)}\n\n${'A {{ $s }}\n\n'.repeat(40)}`;
+  assert.deepEqual(codes(renderCarve(source)), ['derived-text-budget']);
+  assert.throws(() => renderCarve(source, { strict: true }), /Strict publishing/);
 });
 
 test('a snippet use that stays as source is reported', () => {

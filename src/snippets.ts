@@ -26,6 +26,10 @@ export function expandSnippets(document: AstNode, options: PublishOptions = {}, 
   let view: DocumentNode | undefined;
   const capture = { name: 'carve-latex-render-view', transform: (tree: DocumentNode) => (view = tree) };
   const { diagnostics } = renderWithDocumentTransforms(decodeTree(JSON.stringify(document), { extensions }), [capture], { extensions, maxLosses: Number.MAX_SAFE_INTEGER });
-  for (const item of diagnostics) if (item.code.startsWith('snippet-')) failed(nodeAt(document, item.path ?? ''), item.code, item.message);
+  for (const item of diagnostics) {
+    const node = nodeAt(document, item.path ?? '');
+    // The budget is reported once, at the first use or abbreviation that no longer fits.
+    if (item.code.startsWith('snippet-') || (item.code === 'derived-text-budget' && holdsUse(node))) failed(node, item.code, item.message);
+  }
   return view ? JSON.parse(encodeTree(view)) as AstNode : document;
 }
