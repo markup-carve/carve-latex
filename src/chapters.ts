@@ -53,13 +53,14 @@ function renames(chapters: AstNode[][], name: (node: AstNode) => string | undefi
   for (const names of used) for (const key of new Set([...names].map(same))) count.set(key, (count.get(key) ?? 0) + 1);
   const taken = new Set(count.keys());
   return used.map((names, index) => {
-    const own: Names = new Map();
+    const own: Names = new Map(); const suffixes = new Map<string, string>();
     for (const value of names) {
       if ((count.get(same(value)) ?? 0) < 2) continue;
-      let next = `${value}-${index + 1}`;
-      while (taken.has(same(next))) next = `${next}-${index + 1}`;
-      taken.add(same(next));
-      own.set(value, next);
+      // Names that become one label share the search, so none starts over.
+      const first = same(`${value}-${index + 1}`); let suffix = suffixes.get(first) ?? `-${index + 1}`;
+      while (taken.has(same(value + suffix))) suffix += `-${index + 1}`;
+      suffixes.set(first, suffix); taken.add(same(value + suffix));
+      own.set(value, value + suffix);
     }
     return own;
   });
