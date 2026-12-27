@@ -1,3 +1,4 @@
+import { decodeTree, writeWithDiagnostics } from '@markup-carve/carve';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,7 +60,7 @@ const BLOCK_TYPES = new Set(['document', 'heading', 'paragraph', 'block_quote', 
 
 export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderResult {
   if (tree.type !== 'document') throw new TypeError(`Expected a Carve document AST, got ${tree.type}`);
-  const document = expandSnippets(tree, supplied);
+  const document = { ...tree, children: spliceIncludes(expandSnippets(tree, supplied).children ?? []) };
   const invalidFrontmatter: AstNode[] = [];
   const metadata = readMetadata(document, (node) => invalidFrontmatter.push(node));
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
@@ -87,6 +88,25 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
     metadata,
     report: { schemaVersion: 2, sourceFormat: 'carve-ast', targetFormat: 'latex', diagnostics: context.diagnostics, summary },
   };
+}
+
+/** The nodes with the content of every expanded include in its place. An id on an include stays on an empty one next to that content. */
+function spliceIncludes(nodes: AstNode[]): AstNode[] {
+  return nodes.flatMap((node): AstNode[] => {
+    if (!node.children) return [node];
+    const children = spliceIncludes(node.children);
+    if (node.type !== 'include' || node.caption) return [children.length === node.children.length && children.every((child, index) => child === node.children![index]) ? node : { ...node, children }];
+    const content = children.filter((child) => child.type !== 'frontmatter');
+    if (nodeId(node) === undefined) return content;
+    // Behind an opening heading, which may start a new page or carry the same id.
+    const at = content[0]?.type === 'heading' ? 1 : 0;
+    return [...content.slice(0, at), { ...node, children: [] }, ...content.slice(at)];
+  });
+}
+
+/** Whether `spliceIncludes` left this include only for its id. */
+function isAnchor(node: AstNode): boolean {
+  return node.type === 'include' && !node.caption && node.children?.length === 0;
 }
 
 /** The ids, link targets and footnote references of a document, read in one pass. */
@@ -294,7 +314,8 @@ function renderBlock(block: AstNode, context: Context): string {
     case 'frontmatter': case 'footnote': case 'link_reference_definition': case 'abbreviation_def': case 'citation_definition': case 'snippet_definition': return '';
     case 'heading': return withHeldNotes(context, () => heading(node, context));
     case 'paragraph': case 'cell_paragraph': return renderChildren(node.children ?? [], context);
-    case 'section': case 'include': return renderChildren(node.children ?? [], context, true);
+    case 'include': if (!node.children) return unresolvedInclude(node, context); return renderChildren(node.children, context, true);
+    case 'section': return renderChildren(node.children ?? [], context, true);
     case 'block_quote': return nested('quote', node, context, () => openedByHeading(node, renderChildren(node.children ?? [], context, true).trim()));
     case 'list': return list(node, context);
     case 'definition_list': return definitionList(node, context);
@@ -549,7 +570,7 @@ function listContent(node: AstNode, context: Context): string {
 // A heading drops the bullet of the item it opens, and leaves a quote "without
 // an \item". An empty line of no height in front of it avoids both.
 function openedByHeading(node: AstNode, value: string): string {
-  return node.children?.[0]?.type === 'heading' ? `\\leavevmode\\par\\nobreak\\kern-\\baselineskip\n${value}` : value;
+  return node.children?.find((child) => !isAnchor(child))?.type === 'heading' ? `\\leavevmode\\par\\nobreak\\kern-\\baselineskip\n${value}` : value;
 }
 
 function definitionList(node: AstNode, context: Context): string {
@@ -867,7 +888,15 @@ function figure(node: AstNode, context: Context): string {
 }
 
 function figureGroup(node: AstNode, context: Context): string {
-  const rendered = (node.children ?? []).map((panel) => `\\begin{minipage}{0.48\\linewidth}\n\\centering\n${figureTarget(panel, context)}\n\\end{minipage}`).join('\\hfill\n');
+  // Definitions and comments print nothing, so they get no panel.
+  let anchors = '';
+  const panels: string[] = [];
+  for (const panel of node.children ?? []) {
+    const value = figureTarget(panel, context).trim();
+    if (isAnchor(panel)) anchors += value;
+    else if (value) { panels.push(`${anchors}\\begin{minipage}{0.48\\linewidth}\n\\centering\n${value}\n\\end{minipage}`); anchors = ''; }
+  }
+  const rendered = panels.join('\\hfill\n') + anchors;
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
   return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node, context) : ''}\n\\end{figure}`;
 }
@@ -924,6 +953,13 @@ function div(node: AstNode, context: Context): string {
   }
   diagnostic(context, node, 'container-flattened', `Container ${name || 'div'} was flattened without its visual wrapper.`, 'degraded');
   return body();
+}
+
+/** An include nothing expanded prints as its directive, as the HTML writer does. */
+function unresolvedInclude(node: AstNode, context: Context): string {
+  diagnostic(context, node, 'include-unresolved', `The include "${String(node.path ?? '')}" was not expanded, so its directive is written as text.`, 'degraded');
+  const directive = Object.fromEntries(['type', 'path', 'section', 'options', 'invalid'].filter((key) => node[key] !== undefined).map((key) => [key, node[key]]));
+  return escapeLatex(writeWithDiagnostics(decodeTree(JSON.stringify({ type: 'document', astVersion: '3.0', children: [directive] }))).source.trim());
 }
 
 // A generated-content placement (`::: toc`, `::: footnotes`, ...). Footnotes

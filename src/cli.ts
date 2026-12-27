@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { compileAst, cslToBiblatex, fetchDoiCitation, parseCarve, publishBundle, readAst, readProject, renderAst, reportFails, reportToSarif, watchProject } from './index.js';
+import { readDocument } from './project.js';
 import type { DocumentClass, PublishOptions } from './types.js';
 
 const argv = process.argv.slice(2);
@@ -26,19 +27,23 @@ const flag = (...names: string[]): string | undefined => {
 };
 const has = (name: string): boolean => argv.includes(name);
 const project = projectArgument >= 0 ? readProject(input, { includes: !has('--no-includes') }) : undefined;
-for (const warning of project?.includeWarnings ?? []) {
-  const site = warning.includedBy?.[0];
-  console.error(`${warning.file ?? input}:${warning.line}:${warning.column}: ${warning.rule}: ${warning.message}${site ? ` (included from ${site.file ?? input}:${site.line}:${site.column})` : ''}`);
-}
-const source = project ? '' : input === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(input), 'utf8');
 const assetRoot = input === '-' ? process.cwd() : dirname(resolve(input));
 const cslBibliography = flag('--csl')?.split(',').filter(Boolean);
 let ast;
-try {
-  ast = project?.document ?? (has('--from-json') ? readAst(JSON.parse(source)) : parseCarve(source, { assetRoot, ...(cslBibliography ? { cslBibliography } : {}) }));
+let includeWarnings = project?.includeWarnings ?? [];
+if (project) ast = project.document;
+else try {
+  const parseOptions = { assetRoot, ...(cslBibliography ? { cslBibliography } : {}) };
+  if (has('--from-json')) ast = readAst(JSON.parse(readFileSync(input === '-' ? 0 : resolve(input), 'utf8')));
+  else if (input === '-') ast = parseCarve(readFileSync(0, 'utf8'), parseOptions);
+  else ({ document: ast, includeWarnings } = readDocument(input, { ...parseOptions, includes: !has('--no-includes') }));
 } catch (error) {
   console.error(`Cannot read ${input}: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
+}
+for (const warning of includeWarnings) {
+  const site = warning.includedBy?.[0];
+  console.error(`${warning.file ?? input}:${warning.line}:${warning.column}: ${warning.rule}: ${warning.message}${site ? ` (included from ${site.file ?? input}:${site.line}:${site.column})` : ''}`);
 }
 if (has('--watch')) {
   if (!project) { console.error('--watch requires --project.'); process.exit(2); }
@@ -127,7 +132,7 @@ Outputs LaTeX by default. Use --pdf to compile with LuaLaTeX.
   --fail-on LEVEL          fail on normalized, degraded, or dropped
   --project PATH           build a multi-chapter project manifest
   --watch                  rebuild a project when its inputs change
-  --no-includes            leave {{ path }} directives literal in a project
+  --no-includes            leave {{ path }} directives literal
   --bundle DIRECTORY       emit PDF, TeX, report, manifest, and checksums
   --class TYPE             article, report, book, or thesis
   --title TEXT             document title, overriding frontmatter
