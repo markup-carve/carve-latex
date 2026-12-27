@@ -32,6 +32,8 @@ test('a footnote that refers to itself names its own number', () => {
 
 test('a footnote in a caption stays out of the list of figures', () => {
   assert.match(tex('![a](a.png)\n^ Title^[note]\n').value, /\\caption\[\{Title\}\]\{Title\\footnote\{note\}\}/);
+  // The short text has no note, so it needs no box, which could not wrap.
+  assert.match(tex('![a](a.png)\n^ {=[long text^[note]]{.some}=}\n').value, /\\caption\[\{\\hl\{long text\}\}\]\{\\hl\{\\mbox\{/);
 });
 
 test('an unresolved footnote reference is escaped', () => {
