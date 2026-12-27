@@ -131,6 +131,9 @@ test('a failed snippet in a footnote is reported only when the footnote prints',
   assert.deepEqual([scoped.status, scoped.stderr], [0, '']);
   assert.match(scoped.stdout, /part\.example/);
   assert.match(scoped.stdout, /Entry Title/);
+  writeFileSync(join(root, 'refs.crv'), ':: b\n: Entry {{ $e }}\n');
+  writeFileSync(join(root, 'part.crv'), '[k]: https://part.example\n\n{$s}: [part][k]\n\n::: references\n{{ refs.crv }}\n:::\n\n{$e}: Title\n');
+  assert.match(run(join(root, 'one.crv'), '--strict').stdout, /Entry Title/);
   assert.deepEqual(codes(renderCarve('Hello.\n\n[^n]: Note\n\n    ::: toc\n    Extra {{ $missing }}\n    :::\n')), []);
 });
 
