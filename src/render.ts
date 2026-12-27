@@ -609,9 +609,10 @@ function withoutNumberLabel(nodes: AstNode[]): AstNode[] {
 function table(node: AstNode, context: Context): string {
   // C2-A table: head, body and foot groups hold the rows; the head group is the repeated header.
   const groups = (node.children ?? []).filter((group) => group.type === 'table_head' || group.type === 'table_body' || group.type === 'table_foot');
-  const rows = groups.flatMap((group) => (group.children ?? []).filter((row) => row.type === 'table_row'));
+  const rows = groups.flatMap((group) => withSpanMarkers((group.children ?? []).filter((row) => row.type === 'table_row')));
+  for (const item of [...(node.children ?? []), ...groups.flatMap((group) => group.children ?? [])]) if (item.type === 'comment') renderBlock(item, context);
   const columns = Math.max(1, ...rows.map((row) => (row.children ?? []).length));
-  const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.valign ?? column.resolvedValign }));
+  const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.resolvedValign ?? column.valign }));
   const headRows = groups.filter((group) => group.type === 'table_head').reduce((count, group) => count + (group.children ?? []).filter((row) => row.type === 'table_row').length, 0);
   // CARVE-P12-040: only a head-row header cell, or an aligned placeholder in a
   // head row, sets its own physical column's default; a body cell's symbols stay local.
@@ -671,6 +672,50 @@ function columnSpec(align: string | undefined, column: Record<string, unknown> |
 }
 
 type SpanSlot = { rowspan: number; colspan: number; covered?: 'row' | 'column' };
+
+/**
+ * The rows of one group with a marker cell for every slot an imported span
+ * covers. Such a span has a count and no markers (C2-A-093); with them, each
+ * cell stands at its own column.
+ */
+function withSpanMarkers(rows: AstNode[]): AstNode[] {
+  if (!rows.some((row) => (row.children ?? []).some((cell) => Number(cell.colspan ?? 1) > 1 || Number(cell.rowspan ?? 1) > 1))) return rows;
+  const marker = (span: 'rowspan' | 'colspan'): AstNode => ({ type: 'table_cell', span, children: [] });
+  const below: Array<{ rows: number; width: number } | undefined> = [];
+  return rows.map((row) => {
+    const cells: AstNode[] = [];
+    const started: Array<[number, { rows: number; width: number }]> = [];
+    const cover = (next?: AstNode): void => {
+      for (let held = below[cells.length]; held; held = below[cells.length]) {
+        // A marker here spells the span, so its count adds nothing.
+        if (next?.span === 'rowspan') { below[cells.length] = undefined; return; }
+        held.rows -= 1;
+        if (held.rows === 0) below[cells.length] = undefined;
+        cells.push(...Array.from({ length: held.width }, () => marker('rowspan')));
+      }
+    };
+    const authored = row.children ?? [];
+    authored.forEach((cell, index) => {
+      cover(cell);
+      const column = cells.length;
+      cells.push(cell);
+      if (cell.span !== undefined) return;
+      let width = 1;
+      while (authored[index + width]?.span === 'colspan') width += 1;
+      if (width === 1) {
+        // 1000 is the widest span HTML allows.
+        width = Math.min(1000, Number(cell.colspan ?? 1));
+        for (let more = 1; more < width; more += 1) cells.push(marker('colspan'));
+      }
+      if (Number(cell.rowspan ?? 1) > 1) started.push([column, { rows: Number(cell.rowspan) - 1, width }]);
+    });
+    cover();
+    // A row that ends before the span still uses up one of its rows.
+    for (let column = cells.length; column < below.length; column += 1) { const held = below[column]; if (held && (held.rows -= 1) === 0) below[column] = undefined; }
+    for (const [column, held] of started) below[column] = held;
+    return { ...row, children: cells };
+  });
+}
 
 // The PART 9 §13 T5 walk as carve-js runs it: a marker with no origin, or whose span would cover another cell, stays a cell.
 function resolveSpans(rows: AstNode[]): SpanSlot[][] {
