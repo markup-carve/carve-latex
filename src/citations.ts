@@ -9,13 +9,14 @@ export function cslToBiblatex(input: unknown): string { return cslEntries(input,
 
 /** The ids of CSL JSON items, as `cslEntries` names them. */
 export function cslIds(input: unknown): string[] {
-  return (Array.isArray(input) ? input as CslItem[] : [input as CslItem]).map((item) => String(item?.id ?? item?.DOI ?? ''));
+  return (Array.isArray(input) ? input as CslItem[] : [input as CslItem]).map((item, index) => String(item.id ?? item.DOI ?? `item-${index + 1}`));
 }
 
 export function cslEntries(input: unknown, keyOf: (id: string) => string): string {
   const items = Array.isArray(input) ? input as CslItem[] : [input as CslItem];
+  const ids = cslIds(items);
   return items.map((item, index) => {
-    const key = keyOf(String(item.id ?? item.DOI ?? `item-${index + 1}`));
+    const key = keyOf(ids[index]!);
     const types: Record<string, string> = { 'article-journal': 'article', book: 'book', chapter: 'incollection', paper: 'inproceedings', thesis: 'thesis', report: 'report', webpage: 'online' };
     const author = item.author?.map((name) => name.literal ?? [name.family, name.given].filter(Boolean).join(', ')).join(' and ');
     const year = item.issued?.['date-parts']?.[0]?.[0];

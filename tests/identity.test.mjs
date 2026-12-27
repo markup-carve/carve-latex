@@ -100,6 +100,12 @@ test('a changed key stays clear of CSL entries, and of nothing but citations', (
   const { value } = renderCarve(':cite[a b] :cite[a-b]', { cslBibliography: [file] });
   assert.match(value, /\\autocite\{a-b-3\} \\autocite\{a-b\}/);
   assert.match(value, /@misc\{a-b-3,\n {2}title = \{T a b\}/);
+  writeFileSync(file, JSON.stringify([{ id: 'item,' }, { title: 'Unnamed' }]));
+  const unnamed = renderCarve(':cite[item,]\n\n::: references\n:: item\n: Defined\n:::\n', { cslBibliography: [file] }).value;
+  const written = [...unnamed.matchAll(/@\w+\{([^,]+),/g)].map((match) => match[1]);
+  assert.equal(new Set(written).size, written.length, written.join(' '));
+  writeFileSync(file, '[{"id":{"toString":null}}]');
+  assert.ok(codes(renderCarve(':cite[a b]', { cslBibliography: [file] })).includes('csl-import-degraded'));
   const noted = renderCarve('See :cite[a b][^a-b].\n\n[^a-b]: Note\n', { generatedBibliography: cslToBiblatex({ id: 'a b', title: 'Real' }) });
   assert.deepEqual(codes(noted), []);
   assert.equal([{ id: 'k', title: 'T' }].map(cslToBiblatex).length, 1);

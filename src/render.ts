@@ -24,7 +24,7 @@ type Context = {
   citationNames: () => Set<string>;
   citationDefinitions: Map<string, AstNode>;
   /** The CSL JSON resources, undefined where a file cannot be read. */
-  csl: Array<{ file: string; items: unknown }>;
+  csl: Array<{ file: string; items?: unknown; ids: string[] }>;
   abbreviations: Map<string, AstNode>;
   path: string[];
   /** Labels of the ids that links in the document point at. */
@@ -972,9 +972,9 @@ function citation(node: AstNode, context: Context): string {
 
 /** Every name the document may cite, which a changed key must stay clear of. */
 function citationNames(document: AstNode, context: Context): Set<string> {
-  const names = new Set([...context.citationDefinitions.keys(), ...context.csl.flatMap(({ items }) => (items === undefined ? [] : cslIds(items)))]);
+  const names = new Set([...context.citationDefinitions.keys(), ...context.csl.flatMap(({ ids }) => ids)]);
   walk(document, (node) => {
-    const key = node.name === 'cite' ? plain(node).trim() : node.name === CITE_EXTENSION ? (node.props as { key?: unknown } | undefined)?.key : node.type === 'citation' ? node.key : undefined;
+    const key = node.name === 'cite' ? plain(node).trim() : node.name === CITE_EXTENSION ? (node.props as { key?: unknown } | undefined)?.key : node.type === 'citation' || (node.type === 'xref' && node.namespace === 'citation') ? node.key : undefined;
     if (typeof key === 'string') names.add(key);
   });
   return names;
@@ -983,7 +983,7 @@ function citationNames(document: AstNode, context: Context): Set<string> {
 function readCsl(options: PublishOptions): Context['csl'] {
   return (options.cslBibliography ?? []).map((file) => {
     const path = options.assetRoot && !isAbsolute(file) ? resolve(options.assetRoot, file) : file;
-    try { return { file, items: JSON.parse(readFileSync(path, 'utf8')) as unknown }; } catch { return { file, items: undefined }; }
+    try { const items: unknown = JSON.parse(readFileSync(path, 'utf8')); return { file, items, ids: cslIds(items) }; } catch { return { file, ids: [] }; }
   });
 }
 
