@@ -424,10 +424,12 @@ function renderInline(node: AstNode, context: Context): string {
   }
 }
 
-// soul reads \hl's argument letter by letter and breaks a link or a note mark apart, unless a box holds it.
+const UNBREAKABLE = new Set(['link', 'autolink', 'underline', 'insert', 'strike', 'delete']);
+
+// soul reads \hl's argument letter by letter and breaks a link, a line from ulem or a note mark apart, unless a box holds it.
 function highlightable(nodes: AstNode[], context: Context): string {
-  const holdsLink = (item: AstNode): boolean => item.type === 'link' || item.type === 'autolink' || (item.children ?? []).some(holdsLink);
-  return nodes.map((child) => { const value = renderChildren([child], context); return holdsLink(child) || (!context.notes.silent && hasFootnote(child)) ? `\\mbox{${value}}` : value; }).join('');
+  const holdsUnbreakable = (item: AstNode): boolean => UNBREAKABLE.has(item.type) || (item.children ?? []).some(holdsUnbreakable);
+  return nodes.map((child) => { const value = renderChildren([child], context); return holdsUnbreakable(child) || (!context.notes.silent && hasFootnote(child)) ? `\\mbox{${value}}` : value; }).join('');
 }
 
 function link(node: AstNode, context: Context): string {
