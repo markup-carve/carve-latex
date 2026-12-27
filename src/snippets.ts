@@ -39,7 +39,7 @@ function withoutUnprintedUses(document: AstNode): AstNode {
     if (unused && node.type === 'snippet_use') return node.mode === 'block' ? { type: 'paragraph', children: [] } : { type: 'text', value: '' };
     // A snippet or a bibliography entry that an include brought into the note can still print elsewhere.
     if (unused && node.type === 'directive' && (node.kind === 'bibliography' || node.kind === 'references')) {
-      const entries = (child: AstNode): unknown => child.type === 'include' ? { ...child, children: (child.children ?? []).map(entries) } : blank(child, child.type !== 'definition_list');
+      const entries = (child: AstNode): unknown => child.type === 'include' && child.children && !child.caption ? { ...child, children: child.children.map(entries) } : blank(child, child.type !== 'definition_list');
       return { ...node, children: (node.children ?? []).map(entries) };
     }
     const inside = node.type === 'footnote' ? !reached.has(node) : unused && node.type !== 'snippet_definition' && node.type !== 'citation_definition';
