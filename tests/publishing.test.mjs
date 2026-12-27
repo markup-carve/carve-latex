@@ -6,7 +6,8 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compileCarve, readProject, renderAst, renderCarve } from '../dist/index.js';
+import { compileCarve, parseCarve, readProject, renderAst, renderCarve } from '../dist/index.js';
+import { expandSnippets } from '../dist/snippets.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
 const run = (...args) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
@@ -130,4 +131,13 @@ test('a failed snippet in a footnote is reported only when the footnote prints',
   assert.deepEqual([scoped.status, scoped.stderr], [0, '']);
   assert.match(scoped.stdout, /part\.example/);
   assert.match(scoped.stdout, /Entry Title/);
+  assert.deepEqual(codes(renderCarve('Hello.\n\n[^n]: Note\n\n    ::: toc\n    Extra {{ $missing }}\n    :::\n')), []);
+});
+
+test('a citation definition in an unprinted footnote keeps its snippet', () => {
+  const tree = parseCarve('{$s}: Title\n\n{{ $s }} x\n'); const use = tree.children.at(-1).children[0];
+  assert.equal(use.type, 'snippet_use');
+  const entry = { type: 'citation_definition', key: 'k', namespace: 'citation', children: [use] };
+  tree.children.push({ type: 'footnote', key: 'n', namespace: 'footnote', children: [{ type: 'include', path: 'p.crv', file: 'p.crv', children: [entry] }] });
+  assert.equal(expandSnippets(tree).children.at(-1).children[0].children[0].children[0].value, 'Title');
 });
