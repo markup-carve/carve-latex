@@ -93,17 +93,17 @@ jobs:
           for word in reading Base Two 'read as'; do
             grep -qF "$word" examples/interchange.txt || { echo "::error::missing from the PDF: $word"; exit 1; }
           done
-      # A note moved out of a heading or a table needs a hyperref destination of
+      # A note moved out of a heading, a table, a box or another note needs a hyperref destination of
       # its own, or its links lead to another note.
       - name: Shared footnotes print once, each with its own destination
         run: |
-          printf '= Head[^a]\n\nFirst[^b].\n\n|= Cell[^c] |\n| 1 |\n\nLater[^a][^b][^c].\n\n[^a]: NoteA\n\n[^b]: NoteB\n\n[^c]: NoteC\n' > examples/notes.crv
+          printf '= Head[^a]\n\nFirst[^b].\n\n|= Cell[^c] |\n| 1 |\n\nLater[^a][^b][^c].\n\nLoop[^d] {^up[^f]^} {-out ^[NoteG]-}.\n\n[^a]: NoteA\n\n[^b]: NoteB\n\n[^c]: NoteC\n\n[^d]: NoteD [^e]\n\n[^e]: NoteE [^d]\n\n[^f]: NoteF\n' > examples/notes.crv
           node dist/cli.js examples/notes.crv --pdf --output examples/notes.pdf --source-date-epoch 0
-          for word in NoteA NoteB NoteC; do
+          for word in NoteA NoteB NoteC NoteD NoteE NoteF NoteG; do
             test "$(pdftotext examples/notes.pdf - | grep -cF "$word")" -eq 1 || { echo "::error::not printed once: $word"; exit 1; }
           done
           pdfinfo -dests examples/notes.pdf | grep Hfootnote
-          test "$(pdfinfo -dests examples/notes.pdf | grep -c Hfootnote)" -eq 3
+          test "$(pdfinfo -dests examples/notes.pdf | grep -c Hfootnote)" -eq 7
       - run: node dist/cli.js --project examples/book.carve-latex.yml --output examples/book.tex --sarif examples/book.sarif
       - run: test -s examples/book.tex && test -s examples/book.sarif
       - run: node dist/cli.js --project examples/book.carve-latex.yml --pdf --preset book --output examples/book.pdf --quality-gate

@@ -29,13 +29,27 @@ test('a shared note first used where TeX loses it prints after the block', () =>
     ['![a](a.png)\n^ Cap[^x]\n\nLater[^x].\n', '\\end{figure}'],
     ['|= H[^x] |\n| 1 |\n\nLater[^x].\n', '\\end{longtable}'],
     ['# Head[^x]\n\nLater[^x].\n', '\\section{Head\\textsuperscript{\\ref{fn:x}}}\\label{Head}'],
-    [':: Term[^x]\n: Body\n\nLater[^x].\n', '\\item[Term\\textsuperscript{\\ref{fn:x}}] Body'],
+    [':: Term[^x]\n: Body\n\nLater[^x].\n', '\\item[Term\\textsuperscript{\\ref{fn:x}}]\\leavevmode'],
+    ['A{^b[^x]^}\n\nLater[^x].\n', 'A\\textsuperscript{b\\textsuperscript{\\ref{fn:x}}}'],
     ['A[^y].\n\n[^y]: To [^x] and [^x].\n', '\\ref{fn:x}}.}'],
   ]) {
     const { value } = tex(`${source}\n[^x]: shared\n`);
     assert.ok(value.includes(`${end}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:x}shared}`), value);
     assert.equal(count(value, 'shared'), 1);
   }
+});
+
+test('notes of one block print in the order of their numbers', () => {
+  const order = (source) => [...tex(source).value.matchAll(/\\footnote(?:text)?\{(?:\\label\{[^}]*\})?(\w+)/g)].map((match) => match[1]);
+  const notes = '\n[^a]: AA\n\n[^b]: BB\n\n[^c]: CC\n';
+  assert.deepEqual(order(`:: Term[^a]\n: Body[^b]\n\nLater[^a].\n${notes}`), ['AA', 'BB']);
+  assert.deepEqual(order(`|= H[^a] | x[^b] |\n| 1 | 2 |\n^ Cap[^c]\n\nLater[^a][^c].\n${notes}`), ['CC', 'AA', 'BB']);
+});
+
+test('a note inside a note or a box keeps its text', () => {
+  assert.equal(tex('A[^a].\n\n[^a]: To [^b].\n\n[^b]: Back to [^a].\n').value.trim(),
+    'A\\footnote{\\label{fn:a}To \\textsuperscript{\\ref{fn:b}}.}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:b}Back to \\textsuperscript{\\ref{fn:a}}.}.');
+  assert.equal(tex('{-y ^[z]-}').value.trim(), '\\sout{y \\textsuperscript{\\ref{fn:inline}}}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:inline}z}');
 });
 
 test('a title that is not printed takes no note with it', () => {
