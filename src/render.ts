@@ -78,7 +78,9 @@ function spliceIncludes(nodes: AstNode[]): AstNode[] {
     if (node.type !== 'include' || node.caption) return [children.length === node.children.length && children.every((child, index) => child === node.children![index]) ? node : { ...node, children }];
     const content = children.filter((child) => child.type !== 'frontmatter');
     if (nodeId(node) === undefined) return content;
-    return [{ ...node, children: [] }, ...content];
+    // Behind an opening heading, which may start a new page or carry the same id.
+    const at = content[0]?.type === 'heading' ? 1 : 0;
+    return [...content.slice(0, at), { ...node, children: [] }, ...content.slice(at)];
   });
 }
 
