@@ -83,6 +83,14 @@ test('the first definition of a footnote wins and a later one is reported', () =
   assert.deepEqual(result.report.diagnostics.map((item) => [item.code, item.fidelity, item.source.line]), [['duplicate-footnote-definition', 'dropped', 5]]);
 });
 
+test('two definitions at one position without a file name are told apart by their content', () => {
+  const joined = (...sources) => renderAst({ type: 'document', children: sources.flatMap((source) => parseCarve(source).children) }, { standalone: false });
+  const result = joined('A[^x].\n\n[^x]: Old\n', 'B[^x].\n\n[^x]: New\n');
+  assert.deepEqual(codes(result), ['duplicate-footnote-definition']);
+  assert.match(result.value, /Old/); assert.doesNotMatch(result.value, /New/);
+  assert.deepEqual(codes(joined('A[^x].\n\n[^x]: Old\n', 'A[^x].\n\n[^x]: Old\n')), []);
+});
+
 test('an included file keeps its own note for a name another file uses', () => {
   const root = mkdtempSync(join(tmpdir(), 'carve-latex-notes-'));
   writeFileSync(join(root, 'one.crv'), 'Main[^n].\n\n{{ a.crv }}\n\n[^n]: main note\n');

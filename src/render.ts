@@ -2,6 +2,7 @@ import { decodeTree, writeWithDiagnostics } from '@markup-carve/carve';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { insideAssetRoots } from './asset-roots.js';
 import { fragment, nodeId, walk } from './chapters.js';
 import { bibField, bibVerbatim, citationKey, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
@@ -158,9 +159,10 @@ function collectNotes(document: AstNode, references: AstNode[], repeated: AstNod
     if (node.type !== 'footnote' || typeof node.key !== 'string') return;
     const known = notes.definitions.get(noteKey(node));
     if (known) {
-      // A file included twice brings the same definition again.
-      const at = (note: AstNode): unknown => (note.pos as { startOffset?: number } | undefined)?.startOffset;
-      if (at(known) === undefined || at(known) !== at(node)) repeated.push(node);
+      // A file included twice brings the same definition again. Without a file name only the content can tell.
+      const at = (note: AstNode) => note.pos as { startOffset?: number; file?: string } | undefined;
+      const same = at(known)?.startOffset !== undefined && at(known)?.startOffset === at(node)?.startOffset;
+      if (!same || (at(node)?.file === undefined && !isDeepStrictEqual(known, node))) repeated.push(node);
       return;
     }
     notes.definitions.set(noteKey(node), node);
