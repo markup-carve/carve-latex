@@ -101,6 +101,16 @@ test('ids that differ in characters a label cannot hold keep separate labels', (
   assert.match(value, /\\hyperref\[A-2\]\{one\} \\hyperref\[A-3\]\{two\} \\cref\{A-3\} \\cref\{A\}/);
 });
 
+test('abbreviations that differ in characters a glossary key cannot hold keep separate entries', () => {
+  const keys = ['C++', 'C#', 'C'];
+  const { value } = renderAst({ type: 'document', children: [
+    ...keys.map((key) => ({ type: 'abbreviation_def', namespace: 'abbr', key, expansion: `about ${key}` })),
+    { type: 'paragraph', children: keys.map((key) => ({ type: 'abbreviation', namespace: 'abbr', key, expansion: `about ${key}` })) },
+  ] }, { glossaries: true });
+  assert.ok(value.includes('\\gls{C-2}\\gls{C-3}\\gls{C}'), value);
+  assert.deepEqual(value.match(/\\newacronym.*/g), ['\\newacronym{C-2}{C++}{about C++}', '\\newacronym{C-3}{C\\#}{about C\\#}', '\\newacronym{C}{C}{about C}']);
+});
+
 test('a link to an unknown id does not take the label of a similar one', () => {
   const result = tex('= A😄\n\n[one](#A😄) [two](#A😶)\n');
   assert.match(result.value, /\\hyperref\[A\]\{one\} two/);

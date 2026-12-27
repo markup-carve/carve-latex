@@ -31,6 +31,8 @@ type Context = {
   /** The CSL JSON resources, undefined where a file cannot be read. */
   csl: Array<{ file: string; items?: unknown; ids: string[] }>;
   abbreviations: Map<string, AstNode>;
+  /** The glossary key of each abbreviation. */
+  glossaryKey: (abbreviation: string) => string;
   path: string[];
   /** Labels of the ids that links in the document point at. */
   linked: Set<string>;
@@ -78,9 +80,10 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const { ids, targets, noteReferences } = survey(document);
   const label = allocateLabels(ids);
   let names: Set<string> | undefined;
+  const abbreviations = collect(document, 'abbreviation_def', 'key');
   const context: Context = { options, diagnostics: [], notes: collectNotes(document, noteReferences, repeatedNotes), label,
     citations: new Map(), csl: readCsl(options), citationNames: () => (names ??= citationNames(document, context)), suppliedNames: suppliedKeys(options.generatedBibliography ?? ''), citationDefinitions: citationDefinitions(document),
-    abbreviations: collect(document, 'abbreviation_def', 'key'), path: [],
+    abbreviations, glossaryKey: allocateLabels(new Set(abbreviations.keys())), path: [],
     linked: new Set([...targets].filter((target) => ids.has(target)).map((target) => label(target))), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
   for (const node of repeatedNotes) diagnostic(context, node, 'duplicate-footnote-definition', `Footnote ${String(node.key)} is already defined, so this definition is not printed.`, 'dropped');
@@ -410,7 +413,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'symbol': return escapeLatex(`:${String(node.name ?? '')}:`);
     case 'abbreviation': {
       const abbr = String(node.key ?? '');
-      return context.options.glossaries && context.abbreviations.has(abbr) ? `\\gls{${safeLabel(abbr)}}` : `\\textsc{${escapeLatex(abbr)}}`;
+      return context.options.glossaries && context.abbreviations.has(abbr) ? `\\gls{${context.glossaryKey(abbr)}}` : `\\textsc{${escapeLatex(abbr)}}`;
     }
     case 'span': return content();
     case 'inline_extension': return inlineExtension(node, context);
@@ -1250,7 +1253,7 @@ function prepareBibliography(context: Context): void {
 
 function prepareGlossary(context: Context): void {
   if (!context.options.glossaries || context.abbreviations.size === 0) return;
-  context.options.generatedGlossary = [...context.abbreviations].map(([abbr, node]) => `\\newacronym{${safeLabel(abbr)}}{${escapeLatex(abbr)}}{${escapeLatex(String(node.expansion ?? ''))}}`).join('\n');
+  context.options.generatedGlossary = [...context.abbreviations].map(([abbr, node]) => `\\newacronym{${context.glossaryKey(abbr)}}{${escapeLatex(abbr)}}{${escapeLatex(String(node.expansion ?? ''))}}`).join('\n');
 }
 
 function diagnostic(context: Context, node: AstNode, code: string, message: string, fidelity: PublishingDiagnostic['fidelity']): void {
