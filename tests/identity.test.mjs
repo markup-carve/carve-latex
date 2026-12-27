@@ -173,6 +173,14 @@ test('supplied records are told apart from comments, and a lone star is no key',
   assert.deepEqual(codes(renderCarve(':cite[k]', { generatedBibliography: '@misc(k, title={Real})' })), []);
 });
 
+test('a citation key of special characters does not take the entry of another key', () => {
+  const real = (id) => cslToBiblatex({ id, title: `Real ${id}` });
+  assert.deepEqual(codes(renderCarve(':cite[*]', { generatedBibliography: real('untitled') })), ['citation-unresolved']);
+  const result = renderCarve(':cite[*] :cite[~] :cite[untitled]', { generatedBibliography: ['*', '~', 'untitled'].map(real).join('\n\n') });
+  assert.match(result.value, /\\autocite\{key-2a\} \\autocite\{key-7e\} \\autocite\{untitled\}/);
+  assert.deepEqual(codes(result), []);
+});
+
 test('only a record at the top level of a supplied bibliography counts as supplied', () => {
   const missing = (generatedBibliography) => codes(renderCarve(':cite[k]', { generatedBibliography }));
   for (const source of ['@comment{\n@misc{k, title={Old}}\n}', '@Comment(\n@misc{k, title={Old}}\n)', '@misc{a, note={\n@misc{k, title={Old}}\n}}', '@misc(a, note="x)\n@misc{k, t={}}")', '% @misc{k, title={Old}}', '@string(x = "P (2023) @misc{k, title={Old}}")', '@comment(@misc(a, title={Old}) @misc{k, title={Old}})', '@misc{k, title={Unfinished}']) {

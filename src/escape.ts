@@ -42,15 +42,16 @@ export function encodeLiteralBlock(value: string): string {
   }).join('');
 }
 
-export function safeLabel(value: string): string {
+export function safeLabel(value: string, empty = 'untitled'): string {
   const label = value.replace(/[^\p{L}\p{M}\p{N}:._-]+/gu, '-').replace(/^-+|-+$/g, '');
-  return label || 'untitled';
+  return label || empty;
 }
 
-/** A citation key as BibLaTeX can read it: unchanged unless it holds a character that Biber or TeX refuses. */
+/** A citation key as BibLaTeX can read it: unchanged unless it holds a character that Biber or TeX refuses. One of only such characters becomes their code points. */
 export function citationKey(value: string): string {
   // Biber reads a lone `*` as every entry.
-  return value !== '*' && /^[\p{L}\p{M}\p{N}:._+/@*!?;<>|-]+$/u.test(value) ? value : safeLabel(value);
+  return value !== '*' && /^[\p{L}\p{M}\p{N}:._+/@*!?;<>|-]+$/u.test(value) ? value
+    : safeLabel(value, `key-${[...value].map((character) => character.codePointAt(0)!.toString(16)).join('-')}`);
 }
 
 export function escapeIndex(value: string): string {
