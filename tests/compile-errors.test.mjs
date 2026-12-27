@@ -24,14 +24,16 @@ test('a captioned table carries its label', () => {
   assert.match(tex('{#results}\n|= A |\n| 1 |\n^ Numbers\n\nSee </#results>.\n').value, /\\caption\{Numbers\}\\label\{results\}/);
 });
 
-test('a footnote that refers to itself ends and is reported', () => {
+test('a footnote that refers to itself names its own number', () => {
   const result = tex('See [^a].\n\n[^a]: Back to [^a].\n');
-  assert.equal(result.value.match(/\\footnote\{/g).length, 1);
-  assert.ok(codes(result).includes('footnote-recursive'));
+  assert.equal(result.value.trim(), 'See\\footnote{\\label{fn:a}Back to \\textsuperscript{\\ref{fn:a}}.}.'.replace('See', 'See '));
+  assert.deepEqual(codes(result), []);
 });
 
 test('a footnote in a caption stays out of the list of figures', () => {
   assert.match(tex('![a](a.png)\n^ Title^[note]\n').value, /\\caption\[\{Title\}\]\{Title\\footnote\{note\}\}/);
+  // The short text has no note, so it needs no box, which could not wrap.
+  assert.match(tex('![a](a.png)\n^ {=[long text^[note]]{.some}=}\n').value, /\\caption\[\{\\hl\{long text\}\}\]\{\\hl\{\\mbox\{/);
 });
 
 test('an unresolved footnote reference is escaped', () => {
