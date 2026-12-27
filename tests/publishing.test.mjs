@@ -121,4 +121,7 @@ test('a failed snippet in a footnote is reported only when the footnote prints',
   const root = files({ 'part.crv': note, 'one.crv': 'Hello.\n\n{{ part.crv }}\n' });
   const included = run(join(root, 'one.crv'), '--strict');
   assert.deepEqual([included.status, included.stderr], [0, '']);
+  writeFileSync(join(root, 'part.crv'), '{$s}: World\n');
+  writeFileSync(join(root, 'one.crv'), 'Hello {{ $s }}.\n\n[^n]: Note {{ $s }}\n\n    {{ part.crv }}\n');
+  assert.match(run(join(root, 'one.crv'), '--strict').stdout, /Hello World\./);
 });

@@ -2,11 +2,11 @@ import { decodeTree, encodeTree, renderWithDocumentTransforms, type DocumentNode
 import { carveExtensions } from './citations.js';
 import type { AstNode, PublishOptions } from './types.js';
 
-function holdsUse(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(holdsUse);
+function holds(value: unknown, type: string): boolean {
+  if (Array.isArray(value)) return value.some((item) => holds(item, type));
   if (value === null || typeof value !== 'object') return false;
-  if ((value as AstNode).type === 'snippet_use') return true;
-  return Object.values(value).some(holdsUse);
+  if ((value as AstNode).type === type) return true;
+  return Object.values(value).some((item) => holds(item, type));
 }
 
 /** The document without the footnotes that hold a snippet use and never print, so that their uses neither fail nor spend the budget. */
@@ -22,7 +22,7 @@ function withoutUnusedNotes(document: AstNode): AstNode {
     for (const node of definitions.get(`${kind} ${String(key)}`) ?? []) if (!reached.has(node)) { reached.add(node); queue.push(node); }
   };
   scan(document, (node) => {
-    if (isDefinition(node)) { const id = `${node.type} ${String(node.key ?? node.name)}`; definitions.set(id, [...definitions.get(id) ?? [], node]); }
+    if (isDefinition(node)) { const id = `${node.type} ${String(node.key ?? node.name)}`; const known = definitions.get(id); if (known) known.push(node); else definitions.set(id, [node]); }
     return true;
   });
   queue.push(document);
@@ -32,7 +32,9 @@ function withoutUnusedNotes(document: AstNode): AstNode {
     return node === root || !isDefinition(node);
   });
   const prune = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.filter((item) => (item as AstNode | null)?.type !== 'footnote' || reached.has(item) || !holdsUse(item)).map(prune);
+    if (Array.isArray(value)) return value.filter((item) => (item as AstNode | null)?.type !== 'footnote' || reached.has(item) || !holds(item, 'snippet_use')
+      // An include in the note may define what printed text uses.
+      || holds(item, 'snippet_definition') || holds((item as AstNode).children, 'footnote')).map(prune);
     return value !== null && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, prune(item)])) : value;
   };
   return prune(document) as AstNode;
@@ -50,7 +52,7 @@ function nodeAt(document: AstNode, path: string): AstNode {
  * view (C2-N-091, C2-A-221). `failed` receives every use that stays as source.
  */
 export function expandSnippets(source: AstNode, options: PublishOptions = {}, failed: (node: AstNode, code: string, message: string) => void = () => undefined): AstNode {
-  if (!holdsUse(source)) return source;
+  if (!holds(source, 'snippet_use')) return source;
   const document = withoutUnusedNotes(source);
   const extensions = carveExtensions(options);
   let view: DocumentNode | undefined;
