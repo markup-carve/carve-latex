@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { AstNode } from './types.js';
 
+/** The fence languages `prepareDiagrams` draws, which print as source otherwise. */
+export const DIAGRAM_LANGUAGES = ['mermaid', 'plantuml', 'graphviz', 'dot', 'chart', 'vega', 'vega-lite'];
+
 export function prepareDiagrams(document: AstNode, directory: string): AstNode {
   const copy = structuredClone(document); const assets = join(directory, 'assets'); mkdirSync(assets, { recursive: true });
   visit(copy, (node) => {

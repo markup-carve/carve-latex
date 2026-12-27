@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { encodeTree, includeDependencies, parseWithDiagnostics, type Diagnostic } from '@markup-carve/carve';
@@ -44,13 +44,13 @@ type Located = { file?: string; line: number; column: number };
  * HTML writer renders it the same way, C2-N include-unresolved). Positions in
  * included content name their file by the resolver id; it becomes an absolute path.
  */
-function flattenIncludes(nodes: AstNode[], source: (file: string | undefined) => string, absolute: (file: string | undefined) => string | undefined): AstNode[] {
+function flattenIncludes(nodes: AstNode[], source: (file: string | undefined) => Buffer, absolute: (file: string | undefined) => string | undefined): AstNode[] {
   return nodes.flatMap((node): AstNode[] => {
     if (node.type === 'include') {
       if (Array.isArray(node.children)) return flattenIncludes(node.children, source, absolute);
       const pos = node.pos as { startOffset?: number; endOffset?: number; file?: string } | undefined;
       const text = pos && typeof pos.startOffset === 'number' && typeof pos.endOffset === 'number'
-        ? Buffer.from(source(pos.file), 'utf8').subarray(pos.startOffset, pos.endOffset).toString('utf8')
+        ? source(pos.file).subarray(pos.startOffset, pos.endOffset).toString('utf8')
         : `{{ ${String(node.path ?? '')} }}`;
       return [{ type: 'paragraph', children: [{ type: 'text', value: text }], ...(pos ? { pos: relocate(pos, absolute) } : {}) }];
     }
@@ -65,9 +65,19 @@ function flattenIncludes(nodes: AstNode[], source: (file: string | undefined) =>
   });
 }
 
+/** Names the file of every position by its absolute path. Includes stay nodes, whose children may hold what only a document may. */
+function relocateAll(value: unknown, absolute: (file: string | undefined) => string | undefined): void {
+  if (Array.isArray(value)) { for (const item of value) relocateAll(item, absolute); return; }
+  if (value === null || typeof value !== 'object') return;
+  const { pos, ...rest } = value as AstNode;
+  if (pos && typeof pos === 'object') relocate(pos as Record<string, unknown>, absolute);
+  for (const child of Object.values(rest)) relocateAll(child, absolute);
+}
+
 function relocate(pos: Record<string, unknown>, absolute: (file: string | undefined) => string | undefined): Record<string, unknown> {
-  if (typeof pos.file !== 'string') return pos;
-  return { ...pos, file: absolute(pos.file) };
+  const file = absolute(typeof pos.file === 'string' ? pos.file : undefined);
+  if (file !== undefined) pos.file = file;
+  return pos;
 }
 
 /** The include warning a 0.2 parse diagnostic stands for, with the chain of include sites that reached it. */
@@ -89,6 +99,41 @@ function includeWarning(diagnostic: Diagnostic, document: AstNode, chapter: stri
     ...(includedBy.length ? { includedBy } : {}) };
 }
 
+type ReadFile = Pick<Project, 'document' | 'includeWarnings' | 'includeDependencies'>;
+
+/** Parses one source file and expands its includes. A `chapter` names its file in every position and has its includes replaced by their content. */
+function readFile(path: string, extensions: ReturnType<typeof carveExtensions>, containment: string | undefined, resolver: ReturnType<typeof fileSystemResolver> | undefined, chapter: boolean): ReadFile {
+  const source = readFileSync(path, 'utf8');
+  const absolute = (file: string | undefined) => (file === undefined || containment === undefined ? undefined : resolve(containment, file));
+  const buffers = new Map<string, Buffer>();
+  const readSource = (file: string | undefined): Buffer => {
+    const target = absolute(file) ?? path;
+    let buffer = buffers.get(target);
+    if (!buffer) {
+      try { buffer = Buffer.from(target === path ? source : readFileSync(target, 'utf8')); } catch { buffer = Buffer.alloc(0); }
+      buffers.set(target, buffer);
+    }
+    return buffer;
+  };
+  const parsed = parseWithDiagnostics(source, { extensions,
+    ...(resolver && containment !== undefined ? { includes: { resolver, file: relative(containment, path) } } : {}) });
+  const document = JSON.parse(encodeTree(parsed.tree)) as AstNode;
+  // A warning carries the path the directive wrote and the engine's own
+  // message, never the resolver's host path (C2-N include diagnostics).
+  const includeWarnings = resolver ? parsed.diagnostics.filter((item) => item.code.startsWith('include-')).map((item) => includeWarning(item, document, path, absolute)) : [];
+  const dependencies = resolver ? includeDependencies_(parsed.tree).flatMap((file) => absolute(file) ?? []) : [];
+  if (chapter) document.children = flattenIncludes(document.children ?? [], readSource, (file) => absolute(file) ?? path);
+  else relocateAll(document.children, absolute);
+  return { document, includeWarnings, includeDependencies: [...new Set(dependencies)] };
+}
+
+/** A single source file with its includes expanded below its own directory. */
+export function readDocument(path: string, options: PublishOptions & ProjectOptions = {}): ReadFile {
+  const absolute = resolve(path); const root = dirname(absolute);
+  const expand = options.includes !== false;
+  return readFile(absolute, carveExtensions(options), expand ? root : undefined, expand ? fileSystemResolver(root) : undefined, false);
+}
+
 export function readProject(path: string, options: ProjectOptions = {}): Project {
   const absolute = resolve(path); const root = dirname(absolute);
   const manifest = parseYaml(readFileSync(absolute, 'utf8')) as ProjectManifest;
@@ -105,31 +150,13 @@ export function readProject(path: string, options: ProjectOptions = {}): Project
   } catch (error) {
     throw new Error(`Project includeRoot: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const includeWarnings: IncludeDiagnostic[] = [];
-  const includeDependencies: string[] = [];
   const extensions = carveExtensions({ ...(manifest.publish ?? {}), assetRoot: root });
-  const children = joinChapters(chapterPaths.map((chapter) => {
-    const source = readFileSync(chapter, 'utf8');
-    const toAbsolute = (file: string | undefined) => (file === undefined || containment === undefined ? undefined : resolve(containment, file));
-    const readSource = (file: string | undefined) => {
-      const target = toAbsolute(file);
-      try { return target ? readFileSync(target, 'utf8') : source; } catch { return ''; }
-    };
-    const parsed = parseWithDiagnostics(source, { extensions,
-      ...(resolver && containment !== undefined ? { includes: { resolver, file: relative(containment, chapter) } } : {}) });
-    const document = JSON.parse(encodeTree(parsed.tree)) as AstNode;
-    if (resolver) {
-      // A warning carries the path the directive wrote and the engine's own
-      // message, never the resolver's host path (C2-N include diagnostics).
-      for (const item of parsed.diagnostics) if (item.code.startsWith('include-')) includeWarnings.push(includeWarning(item, document, chapter, toAbsolute));
-      for (const dependency of includeDependencies_(parsed.tree)) {
-        const file = toAbsolute(dependency);
-        if (file && !includeDependencies.includes(file)) includeDependencies.push(file);
-      }
-    }
-    return flattenIncludes(document.children ?? [], readSource, toAbsolute);
-  }));
-  return { document: { type: 'document', astVersion: '3.0', children }, manifest, publish: { ...(manifest.publish ?? {}), assetRoot: root, assetRoots: manifest.publish?.assetRoots ?? [...new Set([root, ...(containment === undefined ? [] : [containment])])] }, includeWarnings, includeDependencies };
+  const chapters = chapterPaths.map((chapter) => readFile(chapter, extensions, containment, resolver, true));
+  const children = joinChapters(chapters.map((chapter) => chapter.document.children ?? []));
+  const includeWarnings = chapters.flatMap((chapter) => chapter.includeWarnings);
+  const includeDependencies = [...new Set(chapters.flatMap((chapter) => chapter.includeDependencies))];
+  const declared = new Map(chapters.flatMap((chapter) => (chapter.document.extensions as Array<{ name: string }> | undefined) ?? []).map((item) => [item.name, item]));
+  return { document: { type: 'document', astVersion: '3.0', ...(declared.size ? { extensions: [...declared.values()] } : {}), children }, manifest, publish: { ...(manifest.publish ?? {}), assetRoot: root, assetRoots: manifest.publish?.assetRoots ?? [...new Set([root, ...(containment === undefined ? [] : [containment])])] }, includeWarnings, includeDependencies };
 }
 
 function includeDependencies_(document: Parameters<typeof includeDependencies>[0]): string[] {
@@ -155,12 +182,27 @@ function walkFiles(directory: string): string[] {
 
 export function watchProject(path: string, rebuild: () => void, options: ProjectOptions = {}): () => void {
   const absolute = resolve(path); const root = dirname(absolute); let timer: NodeJS.Timeout | undefined;
-  const current = readProject(absolute, options);
+  const watchers = new Map<string, FSWatcher>(); const included = new Set<string>();
   // Included files are rebuild inputs like the chapters that pull them in.
   // Only the targets that resolved can be watched: a refused one reaches the
   // host as the path the directive wrote, with no directory behind it, so
   // creating a missing target still needs a manual rebuild.
-  const files = [absolute, ...current.manifest.chapters.map((chapter) => resolve(root, chapter)), ...current.includeDependencies];
-  const watchers = [...new Set(files)].map((file) => watch(file, () => { if (timer) clearTimeout(timer); timer = setTimeout(rebuild, 100); }));
-  return () => { if (timer) clearTimeout(timer); for (const watcher of watchers) watcher.close(); };
+  const refresh = (): void => {
+    const current = readProject(absolute, options);
+    const files = new Set([absolute, ...current.manifest.chapters.map((chapter) => resolve(root, chapter)), ...current.includeDependencies]);
+    // An include missing from the list may only be unreadable right now, so it stays watched.
+    for (const file of current.includeDependencies) included.add(file);
+    for (const [file, watcher] of watchers) if (!files.has(file) && !included.has(file)) { watcher.close(); watchers.delete(file); }
+    for (const file of files) if (!watchers.has(file)) watchers.set(file, watch(file, changed));
+  };
+  const changed = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      // A project that does not read right now keeps its watchers; the rebuild reports why.
+      try { refresh(); } catch { /* reported by the rebuild */ }
+      rebuild();
+    }, 100);
+  };
+  refresh();
+  return () => { if (timer) clearTimeout(timer); for (const watcher of watchers.values()) watcher.close(); };
 }

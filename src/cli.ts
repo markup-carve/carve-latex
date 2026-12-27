@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { compileAst, cslToBiblatex, fetchDoiCitation, parseCarve, publishBundle, readAst, readProject, renderAst, reportFails, reportToSarif, watchProject } from './index.js';
+import { readDocument } from './project.js';
+import { isFidelityThreshold } from './diagnostics.js';
 import type { DocumentClass, PublishOptions } from './types.js';
 
 const argv = process.argv.slice(2);
@@ -26,19 +28,37 @@ const flag = (...names: string[]): string | undefined => {
 };
 const has = (name: string): boolean => argv.includes(name);
 const project = projectArgument >= 0 ? readProject(input, { includes: !has('--no-includes') }) : undefined;
-for (const warning of project?.includeWarnings ?? []) {
-  const site = warning.includedBy?.[0];
-  console.error(`${warning.file ?? input}:${warning.line}:${warning.column}: ${warning.rule}: ${warning.message}${site ? ` (included from ${site.file ?? input}:${site.line}:${site.column})` : ''}`);
+const requestedOutput = flag('--output', '-o') ?? project?.manifest.output;
+if (requestedOutput && /\.pdf$/i.test(resolve(requestedOutput)) && !has('--pdf') && !flag('--bundle')) {
+  console.error(`Refusing to write LaTeX to ${requestedOutput}. Add --pdf to build a PDF, or pass --output with a .tex name.`);
+  process.exit(2);
 }
-const source = project ? '' : input === '-' ? readFileSync(0, 'utf8') : readFileSync(resolve(input), 'utf8');
+if (has('--fail-on') && !flag('--fail-on')) {
+  console.error('--fail-on needs a threshold: normalized, degraded, or dropped.');
+  process.exit(2);
+}
+const failOn = flag('--fail-on') as PublishOptions['failOn'] ?? project?.publish.failOn;
+if (failOn !== undefined && !isFidelityThreshold(failOn)) {
+  console.error(`Unknown fidelity threshold ${String(failOn)}. Use normalized, degraded, or dropped.`);
+  process.exit(2);
+}
 const assetRoot = input === '-' ? process.cwd() : dirname(resolve(input));
 const cslBibliography = flag('--csl')?.split(',').filter(Boolean);
 let ast;
-try {
-  ast = project?.document ?? (has('--from-json') ? readAst(JSON.parse(source)) : parseCarve(source, { assetRoot, ...(cslBibliography ? { cslBibliography } : {}) }));
+let includeWarnings = project?.includeWarnings ?? [];
+if (project) ast = project.document;
+else try {
+  const parseOptions = { assetRoot, ...(cslBibliography ? { cslBibliography } : {}) };
+  if (has('--from-json')) ast = readAst(JSON.parse(readFileSync(input === '-' ? 0 : resolve(input), 'utf8')));
+  else if (input === '-') ast = parseCarve(readFileSync(0, 'utf8'), parseOptions);
+  else ({ document: ast, includeWarnings } = readDocument(input, { ...parseOptions, includes: !has('--no-includes') }));
 } catch (error) {
   console.error(`Cannot read ${input}: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
+}
+for (const warning of includeWarnings) {
+  const site = warning.includedBy?.[0];
+  console.error(`${warning.file ?? input}:${warning.line}:${warning.column}: ${warning.rule}: ${warning.message}${site ? ` (included from ${site.file ?? input}:${site.line}:${site.column})` : ''}`);
 }
 if (has('--watch')) {
   if (!project) { console.error('--watch requires --project.'); process.exit(2); }
@@ -57,8 +77,10 @@ const documentClass = flag('--class'); const template = flag('--template'); cons
 const author = flag('--author'); const lang = flag('--lang'); const margin = flag('--margin'); const citeStyle = flag('--cite-style');
 const extraAssetRoots = flag('--asset-root')?.split(',').filter(Boolean).map((root) => resolve(root));
 const preset = flag('--preset') as PublishOptions['preset'];
+// The threshold is checked after the outputs are written, so the report of a failed build can be read.
+const { failOn: checkedLater, ...projectOptions } = project?.publish ?? {};
 const options: PublishOptions = {
-  ...(project?.publish ?? {}),
+  ...projectOptions,
   ...(documentClass ? { documentClass: documentClass as DocumentClass } : {}),
   ...(template ? { template: resolve(template) } : {}),
   ...(title ? { title } : {}),
@@ -85,9 +107,7 @@ const options: PublishOptions = {
 };
 const base = input === '-' ? 'document' : basename(input, extname(input));
 const reportPath = flag('--report');
-const requestedOutput = flag('--output', '-o') ?? project?.manifest.output;
 const sarifPath = flag('--sarif');
-const failOn = flag('--fail-on') as 'normalized' | 'degraded' | 'dropped' | undefined;
 const finishReport = (result: ReturnType<typeof renderAst>): void => {
   if (reportPath) writeFileSync(reportPath, `${JSON.stringify(result.report, null, 2)}\n`);
   if (sarifPath) writeFileSync(sarifPath, `${JSON.stringify(reportToSarif(result.report, input), null, 2)}\n`);
@@ -111,7 +131,8 @@ try {
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
+  // Exiting here would cut off output that a slow pipe has not taken yet.
+  process.exitCode = 1;
 }
 
 function usage(status: number): never {
@@ -127,7 +148,7 @@ Outputs LaTeX by default. Use --pdf to compile with LuaLaTeX.
   --fail-on LEVEL          fail on normalized, degraded, or dropped
   --project PATH           build a multi-chapter project manifest
   --watch                  rebuild a project when its inputs change
-  --no-includes            leave {{ path }} directives literal in a project
+  --no-includes            leave {{ path }} directives literal
   --bundle DIRECTORY       emit PDF, TeX, report, manifest, and checksums
   --class TYPE             article, report, book, or thesis
   --title TEXT             document title, overriding frontmatter

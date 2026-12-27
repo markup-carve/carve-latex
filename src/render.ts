@@ -1,3 +1,4 @@
+import { decodeTree, writeWithDiagnostics } from '@markup-carve/carve';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,8 +8,10 @@ import { bibField, bibVerbatim, citationKey, encodeLiteralBlock, escapeIndex, es
 import { metadataOptions, readMetadata } from './metadata.js';
 import { applyTemplate, DEFAULT_TEMPLATE } from './template.js';
 import { CITE_EXTENSION, cslEntries, cslIds } from './citations.js';
+import { DIAGRAM_LANGUAGES } from './assets.js';
+import { reportFails } from './diagnostics.js';
 import { expandSnippets } from './snippets.js';
-import type { AstNode, PublishOptions, PublishingDiagnostic, RenderResult } from './types.js';
+import type { AstNode, DocumentClass, PublishOptions, PublishingDiagnostic, RenderResult } from './types.js';
 
 type Context = {
   options: Required<Pick<PublishOptions, 'documentClass' | 'paper' | 'margin' | 'numberedHeadings' | 'tableOfContents' | 'index' | 'glossaries'>> & PublishOptions;
@@ -66,7 +69,8 @@ const BLOCK_TYPES = new Set(['document', 'heading', 'paragraph', 'block_quote', 
 
 export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderResult {
   if (tree.type !== 'document') throw new TypeError(`Expected a Carve document AST, got ${tree.type}`);
-  const document = expandSnippets(tree, supplied);
+  const failedSnippets: Array<[AstNode, string, string]> = [];
+  const document = { ...tree, children: spliceIncludes(expandSnippets(tree, supplied, (...failure) => failedSnippets.push(failure)).children ?? []) };
   const invalidFrontmatter: AstNode[] = [];
   const metadata = readMetadata(document, (node) => invalidFrontmatter.push(node));
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
@@ -81,6 +85,7 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
   for (const node of repeatedNotes) diagnostic(context, node, 'duplicate-footnote-definition', `Footnote ${String(node.key)} is already defined, so this definition is not printed.`, 'dropped');
   const body = settleLinks(renderChildren(document.children ?? [], context, true), context);
+  for (const [node, code, message] of failedSnippets) diagnostic(context, node, code, `${message}.`, 'degraded');
   prepareBibliography(context);
   prepareGlossary(context);
   validatePreset(context, document);
@@ -92,11 +97,28 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   }
   const summary = { preserved: 0, normalized: 0, degraded: 0, dropped: 0 };
   for (const item of context.diagnostics) summary[item.fidelity] += 1;
-  return {
-    value,
-    metadata,
-    report: { schemaVersion: 2, sourceFormat: 'carve-ast', targetFormat: 'latex', diagnostics: context.diagnostics, summary },
-  };
+  const report: RenderResult['report'] = { schemaVersion: 2, sourceFormat: 'carve-ast', targetFormat: 'latex', diagnostics: context.diagnostics, summary };
+  if (options.failOn !== undefined && reportFails(report, options.failOn)) throw new Error(`Fidelity threshold ${options.failOn} was reached.`);
+  return { value, metadata, report };
+}
+
+/** The nodes with the content of every expanded include in its place. An id on an include stays on an empty one next to that content. */
+function spliceIncludes(nodes: AstNode[]): AstNode[] {
+  return nodes.flatMap((node): AstNode[] => {
+    if (!node.children) return [node];
+    const children = spliceIncludes(node.children);
+    if (node.type !== 'include' || node.caption) return [children.length === node.children.length && children.every((child, index) => child === node.children![index]) ? node : { ...node, children }];
+    const content = children.filter((child) => child.type !== 'frontmatter');
+    if (nodeId(node) === undefined) return content;
+    // Behind an opening heading, which may start a new page or carry the same id.
+    const at = content[0]?.type === 'heading' ? 1 : 0;
+    return [...content.slice(0, at), { ...node, children: [] }, ...content.slice(at)];
+  });
+}
+
+/** Whether `spliceIncludes` left this include only for its id. */
+function isAnchor(node: AstNode): boolean {
+  return node.type === 'include' && !node.caption && node.children?.length === 0;
 }
 
 /** The ids, link targets and footnote references of a document, read in one pass. */
@@ -190,9 +212,10 @@ function validatePreset(context: Context, document: AstNode): void {
 
 function defaults(options: PublishOptions): Context['options'] {
   const { preset: ignoredPreset, citeStyle: ignoredCiteStyle, ...safeOptions } = options;
-  const documentClass = ['article', 'report', 'book', 'thesis'].includes(String(options.documentClass)) ? options.documentClass! : 'article';
   const paper = ['a4paper', 'letterpaper'].includes(String(options.paper)) ? options.paper! : 'a4paper';
   const preset = ['article', 'book', 'thesis', 'journal', 'technical-report'].includes(String(options.preset)) ? options.preset : undefined;
+  const presetClass = preset ? (JSON.parse(readFileSync(new URL(`../templates/${preset}.manifest.json`, import.meta.url), 'utf8')) as { documentClass: DocumentClass }).documentClass : 'article';
+  const documentClass = ['article', 'report', 'book', 'thesis'].includes(String(options.documentClass)) ? options.documentClass! : presetClass;
   const margin = /^\d+(?:\.\d+)?(?:mm|cm|in|pt)$/.test(String(options.margin ?? '')) ? options.margin! : '25mm';
   return {
     ...safeOptions, documentClass, paper, margin, ...(preset ? { preset } : {}),
@@ -304,7 +327,8 @@ function renderBlock(block: AstNode, context: Context): string {
     case 'frontmatter': case 'footnote': case 'link_reference_definition': case 'abbreviation_def': case 'citation_definition': case 'snippet_definition': return '';
     case 'heading': return withHeldNotes(context, () => heading(node, context));
     case 'paragraph': case 'cell_paragraph': return renderChildren(node.children ?? [], context);
-    case 'section': case 'include': return renderChildren(node.children ?? [], context, true);
+    case 'include': if (!node.children) return unresolvedInclude(node, context); return renderChildren(node.children, context, true);
+    case 'section': return renderChildren(node.children ?? [], context, true);
     case 'block_quote': return nested('quote', node, context, () => openedByHeading(node, renderChildren(node.children ?? [], context, true).trim()));
     case 'list': return list(node, context);
     case 'definition_list': return definitionList(node, context);
@@ -559,7 +583,7 @@ function listContent(node: AstNode, context: Context): string {
 // A heading drops the bullet of the item it opens, and leaves a quote "without
 // an \item". An empty line of no height in front of it avoids both.
 function openedByHeading(node: AstNode, value: string): string {
-  return node.children?.[0]?.type === 'heading' ? `\\leavevmode\\par\\nobreak\\kern-\\baselineskip\n${value}` : value;
+  return node.children?.find((child) => !isAnchor(child))?.type === 'heading' ? `\\leavevmode\\par\\nobreak\\kern-\\baselineskip\n${value}` : value;
 }
 
 function definitionList(node: AstNode, context: Context): string {
@@ -595,7 +619,7 @@ function codeBlock(node: AstNode, context: Context): string {
   const payload = String(node.value ?? plain(node));
   const value = payload.endsWith('\n') ? payload.slice(0, -1) : payload;
   const languageName = String(node.syntax ?? '').toLowerCase();
-  const diagram = ['mermaid', 'chart', 'vega', 'plantuml'].includes(languageName);
+  const diagram = DIAGRAM_LANGUAGES.includes(languageName);
   if (diagram) {
     diagnostic(context, node, 'diagram-source-degraded', `${languageName} is printed as source; pre-render it to an image for publication.`, 'degraded');
   }
@@ -709,6 +733,7 @@ function table(node: AstNode, context: Context): string {
   // C2-A table: head, body and foot groups hold the rows; the head group is the repeated header.
   const groups = (node.children ?? []).filter((group) => group.type === 'table_head' || group.type === 'table_body' || group.type === 'table_foot');
   const rows = groups.flatMap((group) => withSpanMarkers((group.children ?? []).filter((row) => row.type === 'table_row')));
+  for (const item of [...(node.children ?? []), ...groups.flatMap((group) => group.children ?? [])]) if (item.type === 'comment') renderBlock(item, context);
   const columns = Math.max(1, ...rows.map((row) => (row.children ?? []).length));
   const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.valign ?? column.resolvedValign }));
   const headRows = groups.filter((group) => group.type === 'table_head').reduce((count, group) => count + (group.children ?? []).filter((row) => row.type === 'table_row').length, 0);
@@ -877,7 +902,15 @@ function figure(node: AstNode, context: Context): string {
 }
 
 function figureGroup(node: AstNode, context: Context): string {
-  const rendered = (node.children ?? []).map((panel) => `\\begin{minipage}{0.48\\linewidth}\n\\centering\n${figureTarget(panel, context)}\n\\end{minipage}`).join('\\hfill\n');
+  // Definitions and comments print nothing, so they get no panel.
+  let anchors = '';
+  const panels: string[] = [];
+  for (const panel of node.children ?? []) {
+    const value = figureTarget(panel, context).trim();
+    if (isAnchor(panel)) anchors += value;
+    else if (value) { panels.push(`${anchors}\\begin{minipage}{0.48\\linewidth}\n\\centering\n${value}\n\\end{minipage}`); anchors = ''; }
+  }
+  const rendered = panels.join('\\hfill\n') + anchors;
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
   return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node, context) : ''}\n\\end{figure}`;
 }
@@ -934,6 +967,13 @@ function div(node: AstNode, context: Context): string {
   }
   diagnostic(context, node, 'container-flattened', `Container ${name || 'div'} was flattened without its visual wrapper.`, 'degraded');
   return body();
+}
+
+/** An include nothing expanded prints as its directive, as the HTML writer does. */
+function unresolvedInclude(node: AstNode, context: Context): string {
+  diagnostic(context, node, 'include-unresolved', `The include "${String(node.path ?? '')}" was not expanded, so its directive is written as text.`, 'degraded');
+  const directive = Object.fromEntries(['type', 'path', 'section', 'options', 'invalid'].filter((key) => node[key] !== undefined).map((key) => [key, node[key]]));
+  return escapeLatex(writeWithDiagnostics(decodeTree(JSON.stringify({ type: 'document', astVersion: '3.0', children: [directive] }))).source.trim());
 }
 
 // A generated-content placement (`::: toc`, `::: footnotes`, ...). Footnotes

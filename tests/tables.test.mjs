@@ -53,3 +53,10 @@ test('a head cell sets the vertical alignment of its column', () => {
   changed.children[0].columns[1].valign = 'bottom';
   assert.match(tex(readAst(changed)), /b\{0\.7\\linewidth\}/);
 });
+
+test('a comment between table rows or row groups is reported', () => {
+  const source = '|= A |= B | %% head\n| 1 | 2 | %% row\n%% end\n';
+  const { report } = renderCarve(source);
+  assert.deepEqual(report.diagnostics.map((item) => [item.code, item.source.line]).sort(), [['comment-dropped', 1], ['comment-dropped', 2], ['comment-dropped', 3]]);
+  assert.throws(() => renderCarve(source, { strict: true }), /Strict publishing/);
+});
