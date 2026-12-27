@@ -673,59 +673,48 @@ function columnSpec(align: string | undefined, column: Record<string, unknown> |
 
 type SpanSlot = { rowspan: number; colspan: number; covered?: 'row' | 'column' };
 
+/** The widest span HTML allows, and the most cells the spans of one row group may add. */
+const MAX_COLSPAN = 1000; const MAX_SPAN_CELLS = 100_000;
+
 /**
  * The rows of one group with a marker cell for every slot an imported span
- * covers. Such a span has a count and no markers (C2-A-093); with them, each
- * cell stands at its own column.
+ * covers. Such a table has counts and no markers (C2-A-093); with them, each
+ * cell stands at its own column. Rows with markers of their own stay as they are.
  */
 function withSpanMarkers(rows: AstNode[]): AstNode[] {
-  let covered = 0;
-  rows.forEach((row, index) => { for (const cell of row.children ?? []) covered += Math.max(1, Number(cell.colspan ?? 1)) * Math.min(rows.length - index, Math.max(1, Number(cell.rowspan ?? 1))) - 1; });
-  // Every covered slot becomes a cell, so counts far beyond a printable table stay unexpanded.
-  if (covered === 0 || covered > 100_000) return rows;
-  const filler = (count: number, span?: 'rowspan' | 'colspan'): AstNode[] => Array.from({ length: count }, () => ({ type: 'table_cell', children: [], ...(span && { span }) }));
-  // Spans from above by first column. The first row below decides whether markers spell the span or its count does.
-  const above: Array<{ rows: number; width: number; counted: boolean; spelled?: boolean } | undefined> = [];
-  return rows.map((row) => {
-    const authored = row.children ?? [];
-    const cells: AstNode[] = [];
-    const started: typeof above = [];
-    /** Whether the row has one marker per block from above here, not one per column. */
-    const markedOnce = (held: { width: number }, column: number, index: number): boolean => {
-      let markers = 1, blocks = 1;
-      while (authored[index + markers]?.span === 'rowspan') markers += 1;
-      for (let at = column + held.width; above[at]; at += above[at]!.width) blocks += 1;
-      return authored[index + 1]?.span !== 'colspan' && markers <= blocks;
+  const all = rows.flatMap((row) => row.children ?? []);
+  if (all.some((cell) => cell.span !== undefined) || !all.some((cell) => Number(cell.colspan ?? 1) > 1 || Number(cell.rowspan ?? 1) > 1)) return rows;
+  let added = 0;
+  // Spans from above by first column.
+  const above: Array<{ rows: number; width: number } | undefined> = [];
+  const result: AstNode[] = [];
+  for (const row of rows) {
+    const cells: AstNode[] = []; const started: typeof above = [];
+    const fill = (count: number, span?: 'rowspan' | 'colspan') => {
+      added += count;
+      for (let index = 0; index < count && added <= MAX_SPAN_CELLS; index += 1) cells.push({ type: 'table_cell', children: [], ...(span && { span }) });
     };
-    /** Fills the slots covered from above; returns how many more slots `next` covers without markers of their own. */
-    const cover = (next?: AstNode, index = 0): number => {
-      for (let held = above[cells.length]; held; held = above[cells.length]) {
-        const column = cells.length;
-        held.spelled ??= next?.span === 'rowspan';
+    const cover = () => {
+      for (let held = above[cells.length]; held && added <= MAX_SPAN_CELLS; held = above[cells.length]) {
         held.rows -= 1;
-        if (held.rows === 0 || (held.spelled && next?.span !== 'rowspan')) above[column] = undefined;
-        if (held.spelled) return next?.span === 'rowspan' && (held.counted || markedOnce(held, column, index)) ? held.width - 1 : 0;
-        cells.push(...filler(held.width, 'rowspan'));
+        if (held.rows === 0) above[cells.length] = undefined;
+        fill(held.width, 'rowspan');
       }
-      return 0;
     };
-    authored.forEach((cell, index) => {
-      const unmarked = cover(cell, index);
-      const column = cells.length;
+    for (const cell of row.children ?? []) {
+      cover();
+      const column = cells.length; const width = Math.min(MAX_COLSPAN, Number(cell.colspan ?? 1));
       cells.push(cell);
-      if (cell.span !== undefined) { cells.push(...filler(unmarked, 'rowspan')); return; }
-      let marked = 0;
-      while (authored[index + 1 + marked]?.span === 'colspan') marked += 1;
-      // 1000 is the widest span HTML allows.
-      const width = marked > 0 ? marked + 1 : Math.min(1000, Number(cell.colspan ?? 1));
-      if (marked === 0) cells.push(...filler(width - 1, 'colspan'));
-      if (Number(cell.rowspan ?? 1) > 1) started[column] = { rows: Number(cell.rowspan) - 1, width, counted: marked === 0 };
-    });
-    while (cells.length < above.length) { if (above[cells.length]) cover(); else cells.push(...filler(1)); }
+      fill(width - 1, 'colspan');
+      if (Number(cell.rowspan ?? 1) > 1) started[column] = { rows: Number(cell.rowspan) - 1, width };
+    }
+    while (cells.length < above.length && added <= MAX_SPAN_CELLS) { if (above[cells.length]) cover(); else fill(1); }
+    if (added > MAX_SPAN_CELLS) return rows;
     started.forEach((held, column) => { above[column] = held; });
     while (above.length > 0 && !above[above.length - 1]) above.length -= 1;
-    return { ...row, children: cells };
-  });
+    result.push({ ...row, children: cells });
+  }
+  return result;
 }
 
 // The PART 9 §13 T5 walk as carve-js runs it: a marker with no origin, or whose span would cover another cell, stays a cell.
