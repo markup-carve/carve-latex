@@ -22,6 +22,18 @@ test('an imported span over rows and columns covers its whole block', () => {
   assert.ok(tex(readAst(tree)).includes('\\multicolumn{2}{l}{\\multirow{3}{*}{a}} & b \\\\\n &  & c \\\\\n &  & d \\\\\ne & f & g \\\\'), tex(readAst(tree)));
 });
 
+test('an imported span goes on past a short row, a later marker and a merged block', () => {
+  const span = (source, ...cells) => {
+    const tree = parseCarve(source);
+    for (const [row, column, counts] of cells) Object.assign(tree.children[0].children[0].children[row].children[column], counts);
+    return tex(readAst(tree)).split('\n').slice(2, -3);
+  };
+  assert.deepEqual(span('|a|b|c|\n|d|\n|e|f|\n', [0, 2, { rowspan: 3 }]), ['a & b & \\multirow{3}{*}{c} \\\\', 'd &  &  \\\\', 'e & f &  \\\\']);
+  assert.deepEqual(span('|a|b|\n|c|d|\n|^|e|\n|f|g|\n', [0, 0, { rowspan: 4 }]),
+    ['\\multirow{4}{*}{a} & b \\\\', ' & \\multirow{2}{*}{c} & d \\\\', ' &  & e \\\\', ' & f & g \\\\']);
+  assert.deepEqual(span('|a|b|\n|^|c|\n', [0, 0, { colspan: 2, rowspan: 2 }]), ['\\multicolumn{2}{l}{\\multirow{2}{*}{a}} & b \\\\', ' &  & c \\\\']);
+});
+
 test('a head cell sets the vertical alignment of its column', () => {
   const { value } = renderCarve('{widths="30,70" valigns="top,top"}\n|= A |={?v} B |\n| a | b |\n', { standalone: false });
   assert.match(value, /\\begin\{longtable\}\{>\{\\raggedright\\arraybackslash\}p\{0\.3\\linewidth\}>\{\\raggedright\\arraybackslash\}b\{0\.7\\linewidth\}\}/);
