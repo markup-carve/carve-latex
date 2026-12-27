@@ -723,6 +723,7 @@ function table(node: AstNode, context: Context): string {
   // C2-A table: head, body and foot groups hold the rows; the head group is the repeated header.
   const groups = (node.children ?? []).filter((group) => group.type === 'table_head' || group.type === 'table_body' || group.type === 'table_foot');
   const rows = groups.flatMap((group) => withSpanMarkers((group.children ?? []).filter((row) => row.type === 'table_row')));
+  for (const item of [...(node.children ?? []), ...groups.flatMap((group) => group.children ?? [])]) if (item.type === 'comment') renderBlock(item, context);
   const columns = Math.max(1, ...rows.map((row) => (row.children ?? []).length));
   const columnsMetadata = ((node.columns as Array<Record<string, unknown>> | undefined) ?? []).map((column) => ({ ...column, align: column.align ?? column.resolvedAlign, valign: column.valign ?? column.resolvedValign }));
   const headRows = groups.filter((group) => group.type === 'table_head').reduce((count, group) => count + (group.children ?? []).filter((row) => row.type === 'table_row').length, 0);
