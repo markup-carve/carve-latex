@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readProject, renderAst, renderCarve } from '../dist/index.js';
+import { parseCarve, readProject, renderAst, renderCarve } from '../dist/index.js';
 
 const tex = (source, options = {}) => renderCarve(source, { standalone: false, ...options });
 const codes = (result) => result.report.diagnostics.map((item) => item.code);
@@ -50,6 +50,18 @@ test('a note inside a note or a box keeps its text', () => {
   assert.equal(tex('A[^a].\n\n[^a]: To [^b].\n\n[^b]: Back to [^a].\n').value.trim(),
     'A\\footnote{\\label{fn:a}To \\textsuperscript{\\ref{fn:b}}.}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:b}Back to \\textsuperscript{\\ref{fn:a}}.}.');
   assert.equal(tex('{-y ^[z]-}').value.trim(), '\\sout{y \\textsuperscript{\\ref{fn:inline}}}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:inline}z}');
+});
+
+test('a held note leaves a highlight and a term, and a short caption takes none', () => {
+  assert.equal(tex('{={^foo [a](https://a.com)^[hi]^}=}').value.trim(),
+    '\\hl{\\mbox{\\textsuperscript{foo \\href{https://a.com}{a}\\textsuperscript{\\ref{fn:inline}}}}}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:inline}hi}');
+  assert.ok(tex(':: Term[^a]\n: Body\n\n[^a]: A[^b]\n\n[^b]: B\n').value.includes('\\item[Term\\textsuperscript{\\ref{fn:a}}]\\leavevmode\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:a}A\\textsuperscript{\\ref{fn:b}}}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:b}B} Body'));
+  const text = (value) => ({ type: 'text', value }); const note = (value) => ({ type: 'inline_footnote', children: [text(value)] });
+  const tree = parseCarve('![x](a.png)\n^ Cap\n');
+  const caption = tree.children[0].caption;
+  (Array.isArray(caption) ? caption : caption.children).push({ type: 'ruby', pairs: [{ base: [text('b'), note('one')], annotation: [text('t')] }] }, note('two'));
+  const { value } = renderAst(tree, { standalone: false });
+  assert.deepEqual([...value.matchAll(/\\ref\{([^}]*)\}/g)].map((match) => match[1]), [...value.matchAll(/\\label\{([^}]*)\}/g)].map((match) => match[1]), value);
 });
 
 test('a title that is not printed takes no note with it', () => {

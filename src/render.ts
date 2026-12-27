@@ -38,7 +38,9 @@ type Notes = {
   shared: Set<AstNode>;
   labels: Map<AstNode, string>;
   /** Notes whose text prints after the block being rendered. */
-  held?: AstNode[];
+  held?: Array<{ note: AstNode; label: string }>;
+  /** Inline notes that got a label. */
+  inline: number;
   /** Set where TeX loses the text of every footnote: inside another footnote or a box. */
   boxed: boolean;
 };
@@ -113,7 +115,7 @@ function allocateLabels(ids: Set<string>): Context['label'] {
 function noteKey(node: AstNode): string { return `${String((node.pos as { file?: string } | undefined)?.file ?? '')}\0${String(node.key ?? '')}`; }
 
 function collectNotes(document: AstNode, references: AstNode[]): Notes {
-  const notes: Notes = { definitions: new Map(), shared: new Set(), labels: new Map(), boxed: false };
+  const notes: Notes = { definitions: new Map(), shared: new Set(), labels: new Map(), boxed: false, inline: 0 };
   visit(document, (node) => {
     if (node.type !== 'footnote' || typeof node.key !== 'string') return;
     if (notes.definitions.has(noteKey(node))) return;
@@ -326,10 +328,10 @@ function renderInline(node: AstNode, context: Context): string {
     case 'strong': return command('textbf', content());
     case 'underline': return boxed(() => command('uline', content()));
     case 'strike': case 'delete': return boxed(() => command('sout', content()));
-    case 'highlight': {
+    case 'highlight': return boxed(() => {
       const inner = movingInlines(node.children ?? [], context, (items) => highlightable(items, context));
       return `${inner.labels ? `\\phantomsection${inner.labels}` : ''}${command('hl', inner.text)}`;
-    }
+    });
     case 'insert': return boxed(() => command('uline', content()));
     case 'subscript': return boxed(() => `\\textsubscript{${content()}}`);
     case 'superscript': return boxed(() => `\\textsuperscript{${content()}}`);
@@ -378,10 +380,10 @@ function renderInline(node: AstNode, context: Context): string {
   }
 }
 
-// soul reads \hl's argument letter by letter and breaks a link apart, unless a box holds it.
+// soul reads \hl's argument letter by letter and breaks a link or a note mark apart, unless a box holds it.
 function highlightable(nodes: AstNode[], context: Context): string {
   const holdsLink = (item: AstNode): boolean => item.type === 'link' || item.type === 'autolink' || (item.children ?? []).some(holdsLink);
-  return nodes.map((child) => { const value = renderChildren([child], context); return holdsLink(child) ? `\\mbox{${value}}` : value; }).join('');
+  return nodes.map((child) => { const value = renderChildren([child], context); return holdsLink(child) || hasFootnote(child) ? `\\mbox{${value}}` : value; }).join('');
 }
 
 function link(node: AstNode, context: Context): string {
@@ -460,7 +462,7 @@ function renderLine(line: AstNode, context: Context): string {
 // A kernel-only stack, so the preamble needs nothing: the CTAN `ruby` package
 // belongs to the CJK bundle and does not run under the LuaLaTeX templates.
 function ruby(node: AstNode, context: Context): string {
-  const pairs = (node.pairs as Array<{ base?: AstNode[]; annotation?: AstNode[] }> | undefined) ?? [];
+  const pairs = (node.pairs as RubyPair[] | undefined) ?? [];
   return pairs.map((pair) => {
     const base = renderChildren(pair.base ?? [], context);
     const annotation = renderChildren(pair.annotation ?? [], context);
@@ -528,7 +530,7 @@ function definitionList(node: AstNode, context: Context): string {
     let terms: AstNode[] = [];
     const flush = (item?: AstNode) => {
       const head = withHeldNotes(context, () => {
-        const inner = terms.map((term) => movingInlines([term], context, () => renderChildren(term.children ?? [], context)));
+        const inner = terms.map((term) => movingInlines([term], context, () => inBox(context, () => renderChildren(term.children ?? [], context))));
         const label = inner.map((term) => term.text).join('; ');
         const labels = inner.map((term) => term.labels).join('');
         terms = [];
@@ -643,9 +645,13 @@ function captionCommand(value: unknown, context: Context): string {
 }
 
 function isFootnote(node: AstNode): boolean { return node.type === 'inline_footnote' || node.type === 'footnote_ref'; }
-function hasFootnote(node: AstNode): boolean { return isFootnote(node) || (node.children ?? []).some(hasFootnote); }
+type RubyPair = { base?: AstNode[]; annotation?: AstNode[] };
+function hasFootnote(node: AstNode): boolean { return isFootnote(node) || [...(node.children ?? []), ...((node.pairs as RubyPair[] | undefined) ?? []).flatMap(({ base = [], annotation = [] }) => [...base, ...annotation])].some(hasFootnote); }
 function withoutFootnotes(nodes: AstNode[]): AstNode[] {
-  return nodes.filter((node) => !isFootnote(node)).map((node) => (node.children ? { ...node, children: withoutFootnotes(node.children) } : node));
+  return nodes.filter((node) => !isFootnote(node)).map((node) => ({
+    ...node, ...(node.children && { children: withoutFootnotes(node.children) }),
+    ...(Array.isArray(node.pairs) && { pairs: (node.pairs as RubyPair[]).map(({ base, annotation }) => ({ ...(base && { base: withoutFootnotes(base) }), ...(annotation && { annotation: withoutFootnotes(annotation) }) })) }),
+  }));
 }
 
 function figureLabel(node: AstNode, context: Context): string {
@@ -944,10 +950,10 @@ function printNote(note: AstNode, context: Context, shared: boolean): string {
   // Once a note is held, the later ones of its block are too, so that the numbers follow the text.
   const hold = notes.held && (shared || notes.boxed || notes.held.length > 0);
   if (!hold && !shared) return withHeldNotes(context, () => `\\footnote{${noteText(note, context)}}`);
-  const label = note.type === 'footnote' ? context.label(noteKey(note), `fn:${String(note.key)}`) : context.label(`\0\0${notes.labels.size}`, 'fn:inline');
-  notes.labels.set(note, label);
+  const label = note.type === 'footnote' ? context.label(noteKey(note), `fn:${String(note.key)}`) : context.label(`\0\0${notes.inline++}`, 'fn:inline');
+  if (note.type === 'footnote') notes.labels.set(note, label);
   if (!hold) return withHeldNotes(context, () => `\\footnote{\\label{${label}}${noteText(note, context)}}`);
-  notes.held!.push(note);
+  notes.held!.push({ note, label });
   return noteMark(label);
 }
 
@@ -965,12 +971,12 @@ function inBox(context: Context, render: () => string): string {
 function withHeldNotes(context: Context, render: () => string, lead = ''): string {
   const { notes } = context;
   if (notes.held) return render();
-  const held: AstNode[] = notes.held = [];
+  const held: Notes['held'] = notes.held = [];
   try {
     let value = render();
     if (held.length > 0) value += lead;
     // The boxed mark is never printed; it steps the counter and gives the note its own hyperref destination.
-    for (const note of held) value += `\\sbox0{\\footnotemark}\\footnotetext{\\label{${notes.labels.get(note)}}${noteText(note, context)}}`;
+    for (const { note, label } of held) value += `\\sbox0{\\footnotemark}\\footnotetext{\\label{${label}}${noteText(note, context)}}`;
     return value;
   } finally { delete notes.held; }
 }
