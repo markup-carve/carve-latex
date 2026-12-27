@@ -43,15 +43,14 @@ type Located = { file?: string; line: number; column: number };
  * include by its children, a refused one by its directive as literal text (the
  * HTML writer renders it the same way, C2-N include-unresolved). Positions in
  * included content name their file by the resolver id; it becomes an absolute path.
- * Without `source`, a refused include stays a node for the renderer to report.
  */
-function flattenIncludes(nodes: AstNode[], source: ((file: string | undefined) => Buffer) | undefined, absolute: (file: string | undefined) => string | undefined): AstNode[] {
+function flattenIncludes(nodes: AstNode[], source: (file: string | undefined) => Buffer, absolute: (file: string | undefined) => string | undefined): AstNode[] {
   return nodes.flatMap((node): AstNode[] => {
-    if (node.type === 'include' && (source || Array.isArray(node.children))) {
+    if (node.type === 'include') {
       if (Array.isArray(node.children)) return flattenIncludes(node.children, source, absolute);
       const pos = node.pos as { startOffset?: number; endOffset?: number; file?: string } | undefined;
       const text = pos && typeof pos.startOffset === 'number' && typeof pos.endOffset === 'number'
-        ? source!(pos.file).subarray(pos.startOffset, pos.endOffset).toString('utf8')
+        ? source(pos.file).subarray(pos.startOffset, pos.endOffset).toString('utf8')
         : `{{ ${String(node.path ?? '')} }}`;
       return [{ type: 'paragraph', children: [{ type: 'text', value: text }], ...(pos ? { pos: relocate(pos, absolute) } : {}) }];
     }
@@ -64,6 +63,15 @@ function flattenIncludes(nodes: AstNode[], source: ((file: string | undefined) =
     }
     return [copy];
   });
+}
+
+/** Names the file of every position by its absolute path. Includes stay nodes, whose children may hold what only a document may. */
+function relocateAll(value: unknown, absolute: (file: string | undefined) => string | undefined): void {
+  if (Array.isArray(value)) { for (const item of value) relocateAll(item, absolute); return; }
+  if (value === null || typeof value !== 'object') return;
+  const { pos, ...rest } = value as AstNode;
+  if (pos && typeof pos === 'object') relocate(pos as Record<string, unknown>, absolute);
+  for (const child of Object.values(rest)) relocateAll(child, absolute);
 }
 
 function relocate(pos: Record<string, unknown>, absolute: (file: string | undefined) => string | undefined): Record<string, unknown> {
@@ -93,7 +101,7 @@ function includeWarning(diagnostic: Diagnostic, document: AstNode, chapter: stri
 
 type ReadFile = Pick<Project, 'document' | 'includeWarnings' | 'includeDependencies'>;
 
-/** Parses one source file and expands its includes. A `chapter` names its file in every position and shows a refused include as text. */
+/** Parses one source file and expands its includes. A `chapter` names its file in every position and has its includes replaced by their content. */
 function readFile(path: string, extensions: ReturnType<typeof carveExtensions>, containment: string | undefined, resolver: ReturnType<typeof fileSystemResolver> | undefined, chapter: boolean): ReadFile {
   const source = readFileSync(path, 'utf8');
   const absolute = (file: string | undefined) => (file === undefined || containment === undefined ? undefined : resolve(containment, file));
@@ -114,18 +122,16 @@ function readFile(path: string, extensions: ReturnType<typeof carveExtensions>, 
   // message, never the resolver's host path (C2-N include diagnostics).
   const includeWarnings = resolver ? parsed.diagnostics.filter((item) => item.code.startsWith('include-')).map((item) => includeWarning(item, document, path, absolute)) : [];
   const dependencies = resolver ? includeDependencies_(parsed.tree).flatMap((file) => absolute(file) ?? []) : [];
-  const children = flattenIncludes(document.children ?? [], chapter ? readSource : undefined, chapter ? (file) => absolute(file) ?? path : absolute);
-  return { document: { ...document, children }, includeWarnings, includeDependencies: [...new Set(dependencies)] };
+  if (chapter) document.children = flattenIncludes(document.children ?? [], readSource, (file) => absolute(file) ?? path);
+  else relocateAll(document.children, absolute);
+  return { document, includeWarnings, includeDependencies: [...new Set(dependencies)] };
 }
 
 /** A single source file with its includes expanded below its own directory. */
 export function readDocument(path: string, options: PublishOptions & ProjectOptions = {}): ReadFile {
   const absolute = resolve(path); const root = dirname(absolute);
   const expand = options.includes !== false;
-  const read = readFile(absolute, carveExtensions(options), expand ? root : undefined, expand ? fileSystemResolver(root) : undefined, false);
-  // An included file's frontmatter prints nothing, so it may not name this document's settings.
-  const children = (read.document.children ?? []).filter((node) => node.type !== 'frontmatter' || (node.pos as { file?: string } | undefined)?.file === undefined);
-  return { ...read, document: { ...read.document, children } };
+  return readFile(absolute, carveExtensions(options), expand ? root : undefined, expand ? fileSystemResolver(root) : undefined, false);
 }
 
 export function readProject(path: string, options: ProjectOptions = {}): Project {
@@ -184,7 +190,8 @@ export function watchProject(path: string, rebuild: () => void, options: Project
   const refresh = (): void => {
     const current = readProject(absolute, options);
     const files = new Set([absolute, ...current.manifest.chapters.map((chapter) => resolve(root, chapter)), ...current.includeDependencies]);
-    for (const [file, watcher] of watchers) if (!files.has(file)) { watcher.close(); watchers.delete(file); }
+    // A refused include may be one that cannot be read right now, so its watcher stays.
+    if (current.includeWarnings.length === 0) for (const [file, watcher] of watchers) if (!files.has(file)) { watcher.close(); watchers.delete(file); }
     for (const file of files) if (!watchers.has(file)) watchers.set(file, watch(file, changed));
   };
   const changed = (): void => {

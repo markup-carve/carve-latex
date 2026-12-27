@@ -46,7 +46,7 @@ carve-latex paper.crv --csl library.json --doi 10.1000/example --pdf
 
 LaTeX is the default output. Compilation never enables shell escape. `SOURCE_DATE_EPOCH`, a UTC build environment and deterministic command ordering support reproducible builds.
 
-A file given by name expands its `{{ path }}` includes. A target must lie in the directory of that file or below it, and a nested path resolves against the file that wrote it. A directive that cannot expand is printed as written. It is also reported on stderr with its reason, and in the fidelity report as `include-unresolved`, so `--strict` refuses it. `--no-includes` turns expansion off. Standard input and `renderCarve()` have no directory to read from, so they print every directive and report it.
+A file given by name expands its `{{ path }}` includes. A target must lie in the directory of that file or below it, and a nested path resolves against the file that wrote it. A directive that cannot expand is printed in its canonical spelling. It is also reported on stderr with its reason, and in the fidelity report as `include-unresolved`, so `--strict` refuses it. `--no-includes` turns expansion off. Standard input and `renderCarve()` have no directory to read from, so they print every directive and report it.
 
 ## Publishing metadata
 

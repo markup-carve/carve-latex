@@ -29,6 +29,14 @@ test('a single file expands its includes', () => {
   assert.equal(JSON.parse(readFileSync(report, 'utf8')).diagnostics[0].source.file, join(root, 'sub/two.crv'));
 });
 
+test('a single file may quote an include that has frontmatter and notes', () => {
+  const root = files({ 'main.crv': '{$v}: Carve\n\n{{ $v }}\n\n> {{ one.crv }}\n', 'one.crv': '---\ntitle: Inner\n---\n\nOne[^n].\n\n[^n]: Note\n' });
+  const result = run([join(root, 'main.crv')]);
+  assert.equal(result.stderr, '');
+  assert.match(result.stdout, /Carve\s+\\begin\{quote\}\s*One\\footnote\{Note\}\./);
+  assert.doesNotMatch(result.stdout, /Inner/);
+});
+
 test('a single file shows and reports an include it cannot expand', () => {
   const root = files({ 'main.crv': 'Before\n\n{{ gone.crv }}\n\n{{ ../up.crv }}\n', 'here.crv': 'Here\n' });
   const main = join(root, 'main.crv');
@@ -71,6 +79,19 @@ test('refused includes keep their spelling next to multi-byte text', () => {
   const root = files({ 'one.crv': 'é😄\n\n{{ x.crv  #É }}\n\n{{ sub.crv }}\n', 'sub.crv': 'ü\n\n{{ y.crv   }}\n', 'book.yml': 'version: 1\nchapters: [one.crv]\n' });
   const { document } = readProject(join(root, 'book.yml'));
   assert.deepEqual(document.children.map((node) => node.children[0].value), ['é😄', '{{ x.crv  #É }}', 'ü', '{{ y.crv   }}']);
+});
+
+test('watch mode keeps an include that cannot be read for a while', async () => {
+  const root = files({ 'one.crv': '{{ part.crv }}\n', 'part.crv': 'Part\n', 'book.yml': 'version: 1\nchapters: [one.crv]\n' });
+  let rebuilds = 0;
+  const stop = watchProject(join(root, 'book.yml'), () => { rebuilds += 1; });
+  try {
+    for (const content of ['\0', 'Part again\n']) {
+      const before = rebuilds;
+      writeFileSync(join(root, 'part.crv'), content); await sleep(400);
+      assert.ok(rebuilds > before, JSON.stringify(content));
+    }
+  } finally { stop(); }
 });
 
 test('watch mode follows a chapter added to the manifest and drops a removed one', async () => {
