@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { insideAssetRoots } from './asset-roots.js';
 import { fragment, nodeId, walk } from './chapters.js';
-import { bibField, bibVerbatim, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
+import { bibField, bibVerbatim, citationKey, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
 import { metadataOptions, readMetadata } from './metadata.js';
 import { applyTemplate, DEFAULT_TEMPLATE } from './template.js';
 import { CITE_EXTENSION, cslToBiblatex } from './citations.js';
@@ -13,11 +13,15 @@ import type { AstNode, PublishOptions, PublishingDiagnostic, RenderResult } from
 type Context = {
   options: Required<Pick<PublishOptions, 'documentClass' | 'paper' | 'margin' | 'numberedHeadings' | 'tableOfContents' | 'index' | 'glossaries'>> & PublishOptions;
   diagnostics: PublishingDiagnostic[];
-  footnotes: Map<string, AstNode>;
+  notes: Notes;
+  /** The LaTeX label of an id, made from `name` where the id itself should not show. */
+  label: (id: string, name?: string) => string;
   inFigure?: boolean;
   inTable?: boolean;
-  openFootnotes: Set<string>;
+  /** The BibLaTeX key of each cited key. */
   citations: Map<string, string>;
+  /** Names a changed citation key may not take. */
+  citationNames: () => Set<string>;
   citationDefinitions: Map<string, AstNode>;
   abbreviations: Map<string, AstNode>;
   path: string[];
@@ -28,6 +32,16 @@ type Context = {
   /** Set inside a heading, caption or term, where the id of an inline cannot carry its own label. */
   moving?: boolean;
   depth: { list: number; itemize: number; enumerate: number };
+};
+
+type Notes = {
+  /** Definitions by file and key, and by key alone for a reference its own file cannot resolve. */
+  definitions: Map<string, AstNode>;
+  /** Definitions with more than one reference, which print once and carry a label. */
+  shared: Set<AstNode>;
+  labels: Map<AstNode, string>;
+  /** Shared notes whose text prints after the block being rendered. */
+  held?: AstNode[];
 };
 
 // The braces keep a following `*` or `[` out of the command, and \leavevmode
@@ -45,11 +59,16 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   const invalidFrontmatter: AstNode[] = [];
   const metadata = readMetadata(document, (node) => invalidFrontmatter.push(node));
   const options = defaults({ ...metadataOptions(metadata), ...supplied });
-  const context: Context = { options, diagnostics: [], footnotes: collect(document, 'footnote', 'key'),
-    citations: new Map(), citationDefinitions: citationDefinitions(document),
-    abbreviations: collect(document, 'abbreviation_def', 'key'), openFootnotes: new Set(), path: [],
-    linked: linkedLabels(document), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
+  const repeatedNotes: AstNode[] = [];
+  const { ids, targets, noteReferences } = survey(document);
+  const label = allocateLabels(ids);
+  let names: Set<string> | undefined;
+  const context: Context = { options, diagnostics: [], notes: collectNotes(document, noteReferences, repeatedNotes), label,
+    citations: new Map(), citationNames: () => (names ??= citationNames(document)), citationDefinitions: citationDefinitions(document),
+    abbreviations: collect(document, 'abbreviation_def', 'key'), path: [],
+    linked: new Set([...targets].filter((target) => ids.has(target)).map((target) => label(target))), links: new Map(), depth: { list: 0, itemize: 0, enumerate: 0 } };
   for (const node of invalidFrontmatter) diagnostic(context, node, 'frontmatter-invalid', 'The frontmatter is not valid YAML and was ignored.', 'dropped');
+  for (const node of repeatedNotes) diagnostic(context, node, 'duplicate-footnote-definition', `Footnote ${String(node.key)} is already defined, so this definition is not printed.`, 'dropped');
   const body = settleLinks(renderChildren(document.children ?? [], context, true), context);
   prepareBibliography(context);
   prepareGlossary(context);
@@ -69,15 +88,53 @@ export function renderAst(tree: AstNode, supplied: PublishOptions = {}): RenderR
   };
 }
 
-/** The labels of every id that a link in the document names. */
-function linkedLabels(document: AstNode): Set<string> {
-  const ids = new Set<string>(); const targets = new Set<string>();
+/** The ids, link targets and footnote references of a document, read in one pass. */
+function survey(document: AstNode): { ids: Set<string>; targets: Set<string>; noteReferences: AstNode[] } {
+  const ids = new Set<string>(); const targets = new Set<string>(); const noteReferences: AstNode[] = [];
   walk(document, (node) => {
     const id = nodeId(node); const target = node.type === 'link' ? fragment(node.href) : undefined;
     if (id !== undefined) ids.add(id);
     if (target !== undefined) targets.add(target);
+    if (node.type === 'footnote_ref' || (node.type === 'xref' && node.namespace === 'footnote')) noteReferences.push(node);
   });
-  return new Set([...targets].filter((target) => ids.has(target)).map(safeLabel));
+  return { ids, targets, noteReferences };
+}
+
+/** One label per id. Ids that are labels as written keep their name, and an id that would take the same one gets a number. */
+function allocateLabels(ids: Set<string>): Context['label'] {
+  const labels = new Map<string, string>(); const taken = new Set<string>(); const next = new Map<string, number>();
+  const claim = (id: string, base: string): string => {
+    let label = base; let number = next.get(base) ?? 2;
+    while (taken.has(label)) { label = `${base}-${number}`; number += 1; }
+    next.set(base, number); taken.add(label); labels.set(id, label);
+    return label;
+  };
+  for (const id of ids) if (safeLabel(id) === id) claim(id, id);
+  return (id, name = id) => labels.get(id) ?? claim(id, safeLabel(name));
+}
+
+/** A footnote key belongs to the file that writes it, so two included files may each define `[^n]`. */
+function noteKey(node: AstNode): string { return `${String((node.pos as { file?: string } | undefined)?.file ?? '')}\0${String(node.key ?? '')}`; }
+
+function collectNotes(document: AstNode, references: AstNode[], repeated: AstNode[]): Notes {
+  const notes: Notes = { definitions: new Map(), shared: new Set(), labels: new Map() };
+  visit(document, (node) => {
+    if (node.type !== 'footnote' || typeof node.key !== 'string') return;
+    if (notes.definitions.has(noteKey(node))) { repeated.push(node); return; }
+    notes.definitions.set(noteKey(node), node);
+    if (!notes.definitions.has(node.key)) notes.definitions.set(node.key, node);
+  });
+  const seen = new Set<AstNode>();
+  for (const node of references) {
+    const definition = noteDefinition(node, notes);
+    if (definition && seen.has(definition)) notes.shared.add(definition);
+    if (definition) seen.add(definition);
+  }
+  return notes;
+}
+
+function noteDefinition(node: AstNode, notes: Notes): AstNode | undefined {
+  return notes.definitions.get(noteKey(node)) ?? notes.definitions.get(String(node.key ?? ''));
 }
 
 // The first of several equal ids is the target, as in a browser. A link whose
@@ -101,8 +158,8 @@ function missingTarget(node: AstNode, context: Context): void {
 /** Puts the label a link needs in front of a node that does not write one itself. */
 function anchored(node: AstNode, value: string, context: Context): string {
   const id = nodeId(node);
-  if (!id || context.moving || !value || !context.linked.has(safeLabel(id)) || value.includes(`\\label{${safeLabel(id)}}`)) return value;
-  return `\\phantomsection\\label{${safeLabel(id)}}${value}`;
+  if (!id || context.moving || !value || !context.linked.has(context.label(id)) || value.includes(`\\label{${context.label(id)}}`)) return value;
+  return `\\phantomsection\\label{${context.label(id)}}${value}`;
 }
 
 /** Renders inlines of a heading, caption or term, and the labels of the linked ids in them. */
@@ -110,7 +167,7 @@ function movingInlines(nodes: AstNode[], context: Context, render: (nodes: AstNo
   const outer = context.moving; context.moving = true;
   try {
     const labels = new Set<string>();
-    if (!outer) walk(nodes, (node) => { const id = nodeId(node); if (id && context.linked.has(safeLabel(id))) labels.add(`\\label{${safeLabel(id)}}`); });
+    if (!outer) walk(nodes, (node) => { const id = nodeId(node); if (id && context.linked.has(context.label(id))) labels.add(`\\label{${context.label(id)}}`); });
     return { text: render(nodes), labels: [...labels].join('') };
   } finally { if (outer === undefined) delete context.moving; else context.moving = outer; }
 }
@@ -138,7 +195,7 @@ function defaults(options: PublishOptions): Context['options'] {
 
 function collect(document: AstNode, type: string, key: string): Map<string, AstNode> {
   const values = new Map<string, AstNode>();
-  visit(document, (node) => { if (node.type === type && typeof node[key] === 'string') values.set(String(node[key]), node); });
+  visit(document, (node) => { if (node.type === type && typeof node[key] === 'string' && !values.has(node[key])) values.set(String(node[key]), node); });
   return values;
 }
 
@@ -229,24 +286,24 @@ function renderChildren(nodes: AstNode[], context: Context, blocks = false): str
 function renderBlock(node: AstNode, context: Context): string {
   // 0.2 has no figure node: a caption belongs to the block it describes (C2-A
   // caption slots on paragraph, block_quote, code_block, table and include).
-  if (node.caption && node.type !== 'table' && node.type !== 'figure_group' && !context.inFigure) return figure(node, context);
+  if (node.caption && node.type !== 'table' && node.type !== 'figure_group' && !context.inFigure) return withHeldNotes(context, () => figure(node, context));
   switch (node.type) {
     case 'document': return renderChildren(node.children ?? [], context, true);
     case 'frontmatter': case 'footnote': case 'link_reference_definition': case 'abbreviation_def': case 'citation_definition': case 'snippet_definition': return '';
-    case 'heading': return heading(node, context);
+    case 'heading': return withHeldNotes(context, () => heading(node, context));
     case 'paragraph': case 'cell_paragraph': return renderChildren(node.children ?? [], context);
     case 'section': case 'include': return renderChildren(node.children ?? [], context, true);
     case 'block_quote': return nested('quote', node, context, () => openedByHeading(node, renderChildren(node.children ?? [], context, true).trim()));
     case 'list': return list(node, context);
     case 'definition_list': return definitionList(node, context);
     case 'code_block': return codeBlock(node, context);
-    case 'table': return table(node, context);
+    case 'table': return withHeldNotes(context, () => table(node, context));
     case 'image': return `\\begin{center}${imageCommand(node, context)}\\end{center}`;
     case 'list_item': return `\\item ${listContent(node, context)}`;
     case 'definition_term': return renderChildren(node.children ?? [], context);
     case 'definition_description': return renderChildren(node.children ?? [], context, true);
     case 'table_row': case 'table_cell': return renderChildren(node.children ?? [], context);
-    case 'figure_group': return figureGroup(node, context);
+    case 'figure_group': return withHeldNotes(context, () => figureGroup(node, context));
     case 'admonition': return admonition(node, context);
     case 'div': return div(node, context);
     case 'line_block': return nested('verse', node, context, () => (node.children ?? []).filter((line) => line.type === 'line').map((line) => renderLine(line, context) || '\\leavevmode').join('\\\\{}\n'));
@@ -286,7 +343,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'autolink': return `\\url{${escapeUrl(String(node.href ?? node.value ?? ''))}}`;
     case 'image': return inlineImage(node, context);
     case 'footnote_ref': return footnoteReference(node, context);
-    case 'inline_footnote': return `\\footnote{${content()}}`;
+    case 'inline_footnote': return withHeldNotes(context, () => `\\footnote{${content()}}`);
     case 'citation': return citation(node, context);
     case 'citation_group': return citationGroup(node, context);
     case 'xref': return xref(node, context);
@@ -340,7 +397,7 @@ function link(node: AstNode, context: Context): string {
   }
   const target = fragment(node.href);
   if (target === undefined) return `\\href{${escapeUrl(String(node.href ?? ''))}}{${content}}`;
-  const label = safeLabel(target);
+  const label = context.label(target);
   if (context.linked.has(label)) {
     if (!context.links.has(label)) context.links.set(label, node);
     return `\\hyperref[${label}]{${content}}`;
@@ -364,7 +421,7 @@ function xref(node: AstNode, context: Context): string {
       'degraded');
     return escapeLatex(`</#${key}>`);
   }
-  return `\\cref{${safeLabel(key)}}`;
+  return `\\cref{${context.label(key)}}`;
 }
 
 // The host-registered `:cite[key]` extension prints as a citation; any other
@@ -421,7 +478,7 @@ function heading(node: AstNode, context: Context): string {
   const name = names[level - 1] ?? 'paragraph';
   const star = context.options.numberedHeadings ? '' : '*';
   const id = nodeId(node);
-  const label = id ? `\\label{${safeLabel(id)}}` : '';
+  const label = id ? `\\label{${context.label(id)}}` : '';
   const inner = movingInlines(node.children ?? [], context);
   return `\\${name}${star}{${inner.text}}${label}${inner.labels}`;
 }
@@ -591,9 +648,9 @@ function withoutFootnotes(nodes: AstNode[]): AstNode[] {
   return nodes.filter((node) => !isFootnote(node)).map((node) => (node.children ? { ...node, children: withoutFootnotes(node.children) } : node));
 }
 
-function figureLabel(node: AstNode): string {
+function figureLabel(node: AstNode, context: Context): string {
   const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
-  return id ? `\n\\label{${safeLabel(id)}}` : '';
+  return id ? `\n\\label{${context.label(id)}}` : '';
 }
 
 function withoutNumberLabel(nodes: AstNode[]): AstNode[] {
@@ -650,7 +707,7 @@ function table(node: AstNode, context: Context): string {
   });
   context.inTable = outerTable;
   const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
-  const label = id ? `\\label{${safeLabel(id)}}` : '';
+  const label = id ? `\\label{${context.label(id)}}` : '';
   const captionText = node.caption ? `${captionCommand(node.caption, context)}${label} \\\\\n` : '';
   const repeatedHead = headRows > 0 ? `\\toprule\n${lines.slice(0, headRows).join('\n')}\n\\endfirsthead\n\\toprule\n${lines.slice(0, headRows).join('\n').replace(/\\phantomsection\\label\{[^}]*\}/g, '')}\n\\endhead\n${lines.slice(headRows).join('\n')}` : `\\toprule\n${lines.join('\n')}`;
   const tableNote = attr(node, 'note');
@@ -714,7 +771,7 @@ function figureBody(node: AstNode, context: Context): string {
 function figure(node: AstNode, context: Context): string {
   const rendered = figureBody(node, context);
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
-  const label = figureLabel(node);
+  const label = figureLabel(node, context);
   const placementValue = attr(node, 'placement') ?? '';
   const placement = /^(?:h|t|b|p|!)+$/.test(placementValue) ? placementValue : 'htbp';
   return `\\begin{figure}[${placement}]\n\\centering\n${rendered}${captionText}${label}\n\\end{figure}`;
@@ -723,7 +780,7 @@ function figure(node: AstNode, context: Context): string {
 function figureGroup(node: AstNode, context: Context): string {
   const rendered = (node.children ?? []).map((panel) => `\\begin{minipage}{0.48\\linewidth}\n\\centering\n${figureTarget(panel, context)}\n\\end{minipage}`).join('\\hfill\n');
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
-  return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node) : ''}\n\\end{figure}`;
+  return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node, context) : ''}\n\\end{figure}`;
 }
 
 function figureTarget(node: AstNode, context: Context): string {
@@ -733,7 +790,7 @@ function figureTarget(node: AstNode, context: Context): string {
   // The command numbers the panel itself, so a caption that brings its own
   // "(a)" takes the form without a number.
   const { text, labels } = movingInlines(captionNodes, context, (items) => caption(items, context));
-  const captionText = `\n\\subcaption${/^\([A-Za-z0-9]{1,3}\)/.test(text) ? '*' : ''}{${text}}${labels}${figureLabel(node)}`;
+  const captionText = `\n\\subcaption${/^\([A-Za-z0-9]{1,3}\)/.test(text) ? '*' : ''}{${text}}${labels}${figureLabel(node, context)}`;
   return `${body}${captionText}`;
 }
 
@@ -759,19 +816,22 @@ function admonition(node: AstNode, context: Context): string {
 
 function div(node: AstNode, context: Context): string {
   const name = (classes(node)[0] ?? '').toLowerCase();
-  const title = Array.isArray(node.title) ? renderChildren(node.title as AstNode[], context).trim() : '';
+  const title = () => (Array.isArray(node.title) ? renderChildren(node.title as AstNode[], context).trim() : '');
   const body = () => renderChildren(node.children ?? [], context, true);
   if (STRUCTURAL_KINDS.includes(name)) {
     // \begin{abstract} and \appendix take no title, so say so rather than
     // dropping the author's words in silence.
-    if (title) diagnostic(context, node, 'admonition-title-dropped', `The ${name} container cannot carry a title.`, 'dropped');
+    if (Array.isArray(node.title) && node.title.length > 0) diagnostic(context, node, 'admonition-title-dropped', `The ${name} container cannot carry a title.`, 'dropped');
     if (name === 'appendix' || name === 'appendices') return `\\appendix\n${body()}`;
     if (name === 'abstract' || name === 'acknowledgements') return environment(name === 'abstract' ? 'abstract' : 'quote', body());
     return `\\begin{flushright}\\itshape\n${body()}\\end{flushright}`;
   }
   // Braced, because an amsthm optional argument ends at the first unbraced `]`
   // and a title may legitimately contain one.
-  if (THEOREM_KINDS.includes(name)) return environment(name, body(), title ? `[{${title}}]` : '');
+  if (THEOREM_KINDS.includes(name)) {
+    const argument = title();
+    return environment(name, body(), argument ? `[{${argument}}]` : '');
+  }
   diagnostic(context, node, 'container-flattened', `Container ${name || 'div'} was flattened without its visual wrapper.`, 'degraded');
   return body();
 }
@@ -840,7 +900,7 @@ function math(node: AstNode, context: Context): string {
     return `\\texttt{${escapeLatex(value)}}`;
   }
   const id = nodeId(node);
-  if (node.display === true && id) return `\\begin{equation}\\label{${safeLabel(id)}}\n${value}\n\\end{equation}`;
+  if (node.display === true && id) return `\\begin{equation}\\label{${context.label(id)}}\n${value}\n\\end{equation}`;
   return node.display === true ? `\\[${value}\\]` : `\\(${value}\\)`;
 }
 
@@ -869,16 +929,32 @@ function imageCommand(node: AstNode, context: Context): string {
 }
 
 function footnoteReference(node: AstNode, context: Context): string {
-  const label = String(node.key ?? ''); const definition = context.footnotes.get(label);
-  if (!definition) { diagnostic(context, node, 'footnote-unresolved', `Footnote ${label} has no definition.`, 'degraded'); return escapeLatex(`[^${label}]`); }
-  if (context.openFootnotes.has(label)) { diagnostic(context, node, 'footnote-recursive', `Footnote ${label} refers to itself.`, 'degraded'); return escapeLatex(`[^${label}]`); }
-  context.openFootnotes.add(label);
-  try { return `\\footnote{${renderChildren(definition.children ?? [], context, true).trim()}}`; } finally { context.openFootnotes.delete(label); }
+  const { notes } = context; const definition = noteDefinition(node, notes);
+  if (!definition) { const key = String(node.key ?? ''); diagnostic(context, node, 'footnote-unresolved', `Footnote ${key} has no definition.`, 'degraded'); return escapeLatex(`[^${key}]`); }
+  const text = () => renderChildren(definition.children ?? [], context, true).trim();
+  if (!notes.shared.has(definition)) return withHeldNotes(context, () => `\\footnote{${text()}}`);
+  const placed = notes.labels.get(definition);
+  const label = placed ?? context.label(noteKey(definition), `fn:${String(definition.key)}`);
+  notes.labels.set(definition, label);
+  if (!placed && !notes.held) return withHeldNotes(context, () => `\\footnote{\\label{${label}}${text()}}`);
+  if (!placed) notes.held!.push(definition);
+  return `\\textsuperscript{\\ref{${label}}}`;
+}
+
+/** TeX loses the text of a footnote inside a float, a table or another footnote, so a shared note first used there follows the block. */
+function withHeldNotes(context: Context, render: () => string): string {
+  const { notes } = context;
+  if (notes.held) return render();
+  const held: AstNode[] = notes.held = [];
+  try {
+    let value = render();
+    for (const note of held) value += `\\stepcounter{footnote}\\footnotetext{\\label{${notes.labels.get(note)}}${renderChildren(note.children ?? [], context, true).trim()}}`;
+    return value;
+  } finally { delete notes.held; }
 }
 
 function citation(node: AstNode, context: Context): string {
-  const key = safeLabel(String(node.key ?? 'citation'));
-  context.citations.set(key, String(node.key ?? 'citation'));
+  const key = bibKey(String(node.key ?? 'citation'), context);
   const prefixValue = Array.isArray(node.prefix) ? renderChildren(node.prefix as AstNode[], context) : '';
   const locatorNode = node.locator as { label?: string; children?: AstNode[] } | undefined;
   const locatorText = Array.isArray(locatorNode?.children) ? renderChildren(locatorNode.children, context) : '';
@@ -891,6 +967,29 @@ function citation(node: AstNode, context: Context): string {
   return `\\${mode}${prefix}${suffix}{${key}}`;
 }
 
+/** Every name the document may cite, which a changed key must stay clear of. */
+function citationNames(document: AstNode): Set<string> {
+  const names = new Set<string>();
+  walk(document, (node) => {
+    const key = node.name === 'cite' ? plain(node).trim() : (node.props as { key?: unknown } | undefined)?.key ?? node.key;
+    if (typeof key === 'string') names.add(key);
+  });
+  return names;
+}
+
+/** The BibLaTeX key for a cited one: itself where BibLaTeX can read it, else a changed key no other citation has. */
+function bibKey(authored: string, context: Context): string {
+  const known = context.citations.get(authored);
+  if (known !== undefined) return known;
+  const base = citationKey(authored); let key = base;
+  if (key !== authored) {
+    for (let number = 2; context.citationNames().has(key); number += 1) key = `${base}-${number}`;
+    context.citationNames().add(key);
+  }
+  context.citations.set(authored, key);
+  return key;
+}
+
 function citationGroup(node: AstNode, context: Context): string {
   const citations = (node.children ?? []).filter((child) => child.type === 'citation');
   if (citations.length === 0) return renderChildren(node.children ?? [], context);
@@ -899,24 +998,27 @@ function citationGroup(node: AstNode, context: Context): string {
 
 function prepareBibliography(context: Context): void {
   const entries: string[] = [];
-  const cslKeys = new Set<string>();
+  const cited = [...context.citations];
   for (const file of context.options.cslBibliography ?? []) {
     const path = context.options.assetRoot && !isAbsolute(file) ? resolve(context.options.assetRoot, file) : file;
     try {
       const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-      for (const item of Array.isArray(parsed) ? parsed : [parsed]) if (item && typeof (item as { id?: unknown }).id === 'string') cslKeys.add(safeLabel((item as { id: string }).id));
-      entries.push(cslToBiblatex(parsed));
+      entries.push(cslToBiblatex(parsed, (id) => bibKey(id, context)));
     }
     catch { diagnostic(context, { type: 'citation_definition' }, 'csl-import-degraded', `Could not import CSL JSON resource ${file}.`, 'degraded'); }
   }
-  if (context.citations.size === 0 && entries.length === 0 && !context.options.generatedBibliography) return;
-  for (const [key, authored] of context.citations) {
+  const supplied = [context.options.generatedBibliography ?? '', ...entries].join('\n\n');
+  const known = new Set([...supplied.matchAll(/^\s*@\w+\s*\{\s*([^\s,={}]+)\s*,/gm)].map((match) => match[1]!));
+  if (cited.length === 0 && entries.length === 0 && !context.options.generatedBibliography) return;
+  for (const [authored, key] of cited) {
     const definition = context.citationDefinitions.get(authored);
-    if (!definition && cslKeys.has(key)) continue;
+    if (!definition && known.has(key)) continue;
     if (!definition) {
       if ((context.options.bibliography?.length ?? 0) === 0) {
         diagnostic(context, { type: 'citation' }, 'citation-unresolved', `Citation ${key} needs a definition or bibliography resource.`, 'degraded');
         entries.push(`@misc{${key},\n  author = {Unknown},\n  year = {n.d.},\n  note = {Unresolved Carve citation}\n}`);
+      } else if (key !== authored) {
+        diagnostic(context, { type: 'citation' }, 'citation-key-changed', `BibLaTeX cannot read the citation key "${authored}", so it is written as "${key}".`, 'degraded');
       }
       continue;
     }

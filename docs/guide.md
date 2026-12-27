@@ -92,6 +92,8 @@ Definitions go in a `bibliography` or `references` directive as a description li
 :::
 ```
 
+A key is written as it stands, so `DBLP:conf/icse/Doe20` and `foo+bar` match the entries in a `.bib` file. BibLaTeX cannot read a key with a space, a comma, a bracket or a character that is special in TeX. Such a key is written with `-` in place of those characters, and a `citation-key-changed` diagnostic reports it when only a `--bibliography` file could hold the entry.
+
 `carveExtensions()` returns the extension list for hosts that parse the source themselves.
 
 ## Publication features
@@ -108,7 +110,7 @@ Definitions go in a `bibliography` or `references` directive as a description li
 - page breaks: a thematic break with the class `page-break` (`{.page-break}` on the line above `***`) writes `\clearpage` instead of a rule
 - injection-safe syntax-highlighted code blocks with compact language labels
 - CSV and TSV fences color every field (value, quoted string, separator) and bold the header record, including doubled quotes
-- footnotes and inline footnotes
+- footnotes and inline footnotes; a footnote with several references prints once, and every reference shows its number
 - small caps (`\textsc`) and ruby annotations stacked over their base text, for AST JSON input
 - table of contents, indexes and glossaries
 - abstracts, keywords, dedications, acknowledgements, epigraphs, appendices, and lists of figures/tables

@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { cslToBiblatex, readProject, renderAst, renderCarve } from '../dist/index.js';
+
+const tex = (source, options = {}) => renderCarve(source, { standalone: false, ...options });
+const codes = (result) => result.report.diagnostics.map((item) => item.code);
+const count = (value, part) => value.split(part).length - 1;
+
+test('a footnote with several references prints once under one number', () => {
+  const { value } = tex('A[^x] B[^x].\n\n[^x]: word\n');
+  assert.equal(value.trim(), 'A\\footnote{\\label{fn:x}word} B\\textsuperscript{\\ref{fn:x}}.');
+  assert.equal(tex('A[^x].\n\n[^x]: word\n').value.trim(), 'A\\footnote{word}.');
+});
+
+test('notes that refer to each other print once each', () => {
+  const source = (levels) => ['A[^0].', ...Array.from({ length: levels }, (_, i) => `[^${i}]: See [^${i + 1}] and [^${i + 1}].`), `[^${levels}]: End.`].join('\n\n');
+  const { value } = tex(source(14), { strict: true });
+  assert.equal(count(value, 'End.'), 1);
+  assert.ok(tex(source(200)).value.length < 25_000);
+  const loop = tex('A[^a].\n\n[^a]: To [^b].\n\n[^b]: Back to [^a].\n').value;
+  assert.equal(count(loop, 'Back to'), 1);
+});
+
+test('a shared note first used where TeX loses it prints after the block', () => {
+  for (const [source, end] of [
+    ['![a](a.png)\n^ Cap[^x]\n\nLater[^x].\n', '\\end{figure}'],
+    ['|= H[^x] |\n| 1 |\n\nLater[^x].\n', '\\end{longtable}'],
+    ['# Head[^x]\n\nLater[^x].\n', '\\section{Head\\textsuperscript{\\ref{fn:x}}}\\label{Head}'],
+    ['A[^y].\n\n[^y]: To [^x] and [^x].\n', '\\ref{fn:x}}.}'],
+  ]) {
+    const { value } = tex(`${source}\n[^x]: shared\n`);
+    assert.ok(value.includes(`${end}\\stepcounter{footnote}\\footnotetext{\\label{fn:x}shared}`), value);
+    assert.equal(count(value, 'shared'), 1);
+  }
+});
+
+test('a title that is not printed takes no note with it', () => {
+  const { value } = tex('::: box "T[^x]"\nBody[^x].\n:::\n\n[^x]: shared\n');
+  assert.ok(value.includes('Body\\footnote{'), value);
+});
+
+test('the first definition of a footnote wins and a later one is reported', () => {
+  const result = tex('A[^x].\n\n[^x]: Old\n\n[^x]: New\n');
+  assert.equal(result.value.trim(), 'A\\footnote{Old}.');
+  assert.deepEqual(result.report.diagnostics.map((item) => [item.code, item.fidelity, item.source.line]), [['duplicate-footnote-definition', 'dropped', 5]]);
+});
+
+test('an included file keeps its own note for a name another file uses', () => {
+  const root = mkdtempSync(join(tmpdir(), 'carve-latex-notes-'));
+  writeFileSync(join(root, 'one.crv'), 'Main[^n].\n\n{{ a.crv }}\n\n[^n]: main note\n');
+  writeFileSync(join(root, 'a.crv'), 'A[^n].\n\n[^n]: a note\n');
+  writeFileSync(join(root, 'book.yml'), 'version: 1\nchapters: [one.crv]\n');
+  const result = renderAst(readProject(join(root, 'book.yml')).document, { standalone: false });
+  assert.match(result.value, /Main\\footnote\{main note\}\.\s+A\\footnote\{a note\}\./);
+  assert.deepEqual(codes(result), []);
+});
+
+test('ids that differ in characters a label cannot hold keep separate labels', () => {
+  const { value } = tex('= A😄\n\n= A😶\n\n= A\n\n[one](#A😄) [two](#A😶) </#A😶> </#A>\n');
+  assert.deepEqual([...value.matchAll(/\\label\{([^}]*)\}/g)].map((match) => match[1]), ['A-2', 'A-3', 'A']);
+  assert.match(value, /\\hyperref\[A-2\]\{one\} \\hyperref\[A-3\]\{two\} \\cref\{A-3\} \\cref\{A\}/);
+});
+
+test('a link to an unknown id does not take the label of a similar one', () => {
+  const result = tex('= A😄\n\n[one](#A😄) [two](#A😶)\n');
+  assert.match(result.value, /\\hyperref\[A\]\{one\} two/);
+  assert.deepEqual(codes(result), ['link-target-missing']);
+});
+
+test('citation keys that BibLaTeX can read are written as they are', () => {
+  const keys = ['foo+bar', 'foo-bar', 'DBLP:conf/icse/Doe20', '10.1000/a;b', 'http://zotero.org/i/A1'];
+  const result = tex(keys.map((key) => `:cite[${key}]`).join(' '), { bibliography: ['references.bib'] });
+  assert.deepEqual([...result.value.matchAll(/\\autocite\{([^}]*)\}/g)].map((match) => match[1]), keys);
+  assert.deepEqual(codes(result), []);
+});
+
+test('a citation key that has to change is reported and stays distinct', () => {
+  const result = tex(':cite[a b] :cite[a,b] :cite[a-b]', { bibliography: ['references.bib'] });
+  assert.match(result.value, /\\autocite\{a-b-2\} \\autocite\{a-b-3\} \\autocite\{a-b\}/);
+  assert.deepEqual(codes(result), ['citation-key-changed', 'citation-key-changed']);
+  assert.match(result.report.diagnostics[0].message, /citation key "a b", so it is written as "a-b-2"/);
+});
+
+test('CSL entries follow the keys their citations take', () => {
+  const root = mkdtempSync(join(tmpdir(), 'carve-latex-csl-')); const file = join(root, 'refs.json');
+  writeFileSync(file, JSON.stringify([{ id: 'a b', title: 'Space' }, { id: 'a,b', title: 'Comma' }]));
+  const result = renderCarve(':cite[a b] :cite[a,b]', { cslBibliography: [file] });
+  assert.match(result.value, /\\autocite\{a-b\} \\autocite\{a-b-2\}/);
+  assert.match(result.value, /@misc\{a-b,\n {2}title = \{Space\}/); assert.match(result.value, /@misc\{a-b-2,\n {2}title = \{Comma\}/);
+  assert.deepEqual(codes(result), []);
+});
+
+test('a supplied bibliography entry gets no unresolved stub', () => {
+  for (const id of ['test', '10.1000/example', '10.1016/S0140-6736(96)01088-9']) {
+    const result = renderCarve(`See :cite[${id}].`, { generatedBibliography: cslToBiblatex({ id, title: 'Real' }) });
+    assert.equal(count(result.value, '@misc{'), 1, id);
+    assert.doesNotMatch(result.value, /Unresolved Carve citation/);
+    assert.deepEqual(codes(result), [], id);
+  }
+});
