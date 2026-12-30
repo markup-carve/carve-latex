@@ -4,7 +4,7 @@ Notable changes to `@markup-carve/carve-latex`.
 
 ## [Unreleased]
 
-## [0.2.4] - 2026-12-30
+## [0.2.4] - 2026-12-31
 
 ### Breaking
 
@@ -12,7 +12,7 @@ Notable changes to `@markup-carve/carve-latex`.
 - LaTeX output is refused when the output path ends in `.pdf`, also when the path comes from a project's `output`. Add `--pdf` or `--bundle`, or pass `--output` with a `.tex` name (#72).
 - `failOn` now works in library calls, where rendering throws, and in a project's `publish` settings. An unknown, empty or missing threshold is refused (#72).
 - `--strict` and `--fail-on` stop on findings that were not reported before. Fix the source, or leave the option out:
-  - an include that was not expanded (#69);
+  - an include in a single file that was not expanded (#69);
   - a comment between table rows (#68);
   - a footnote that is defined twice (#67, #75);
   - a printed snippet use that stays as source, and a `dot`, `graphviz` or `vega-lite` fence (#72);
@@ -20,6 +20,7 @@ Notable changes to `@markup-carve/carve-latex`.
 - A citation key that BibLaTeX can read is written unchanged. A `.bib` file adapted to the old spelling, such as `foo-bar` for `foo+bar`, needs the real key again. A key it cannot read is changed and reported as `citation-key-changed` (#67).
 - The `book`, `thesis` and `technical-report` presets print a top-level heading as a chapter. Pass `--class article` for sections (#72).
 - A single file expands its `{{ path }}` includes from its own directory and below. Pass `--no-includes` to keep the directives (#69).
+- A file, or a chapter of a project, expands at most 1,000 includes. The rest stay as directives and are reported on stderr as `include-budget`. `--strict` refuses them in a single file; a project build only warns. Split a file that needs more (#78).
 
 ### Fixes
 
@@ -44,6 +45,10 @@ Notable changes to `@markup-carve/carve-latex`.
 - `--watch` follows chapters that are added to the manifest later (#69).
 - A build that fails its threshold no longer cuts off output that goes to a pipe (#72).
 - A missing LuaLaTeX or Biber is named, with what to do, instead of `spawnSync lualatex ENOENT` (#77).
+
+### Improvements
+
+- LaTeX and PDF output is now built on Carve 0.2.4, whose `parse5` 8.1.1 fixes GHSA-wp8c-jm64-5g84 (#78).
 
 ## [0.2.3] - 2026-12-15
 

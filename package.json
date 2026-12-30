@@ -46,7 +46,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@markup-carve/carve": "0.2.2",
+    "@markup-carve/carve": "0.2.4",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
