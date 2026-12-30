@@ -8,6 +8,11 @@ import { renderAst } from './render.js';
 import { prepareDiagrams } from './assets.js';
 import { assetRoots } from './asset-roots.js';
 
+const MISSING_TOOL: Record<string, string> = {
+  lualatex: 'LuaLaTeX was not found. Install TeX Live to build a PDF, or write LaTeX instead, which needs no TeX.',
+  biber: 'Biber was not found. A document with a bibliography needs it to build a PDF.',
+};
+
 export function compileAst(document: AstNode, publish: PublishOptions = {}, compile: CompileOptions = {}): CompileResult {
   const temporary = compile.workDir ? resolve(compile.workDir) : mkdtempSync(join(tmpdir(), 'carve-latex-'));
   mkdirSync(temporary, { recursive: true });
@@ -24,7 +29,7 @@ export function compileAst(document: AstNode, publish: PublishOptions = {}, comp
     commands.push([command, ...args]);
     const result = spawnSync(command, args, { cwd: temporary, env: environment, encoding: 'utf8' });
     if (result.error && optional && (result.error as NodeJS.ErrnoException).code === 'ENOENT') return;
-    if (result.error) throw result.error;
+    if (result.error) throw (result.error as NodeJS.ErrnoException).code === 'ENOENT' ? new Error(MISSING_TOOL[command] ?? `${command} was not found.`) : result.error;
     if (result.status !== 0) throw new Error(`${command} failed (${result.status}):\n${result.stdout}\n${result.stderr}`);
   };
   const latex = ['--interaction=nonstopmode', '--halt-on-error', '--file-line-error', '--no-shell-escape', `${job}.tex`];
@@ -91,7 +96,7 @@ export function assertToolchain(): { lualatex: string; biber?: string } {
     return result.status === 0 ? String(result.stdout).split('\n')[0] : undefined;
   };
   const lualatex = locate('lualatex');
-  if (!lualatex) throw new Error('LuaLaTeX is required for --pdf. Install TeX Live or use --tex.');
+  if (!lualatex) throw new Error(MISSING_TOOL.lualatex);
   const biber = locate('biber');
   return { lualatex, ...(biber ? { biber } : {}) };
 }

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { insideAssetRoots } from './asset-roots.js';
+import { hasConvertedFile, insideAssetRoots } from './asset-roots.js';
 import { fragment, nodeId, walk } from './chapters.js';
 import { bibField, bibVerbatim, citationKey, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
 import { metadataOptions, readMetadata } from './metadata.js';
@@ -21,6 +21,8 @@ type Context = {
   /** The LaTeX label of an id, made from `name` where the id itself should not show. */
   label: (id: string, name?: string) => string;
   inFigure?: boolean;
+  /** Set inside a footnote, where TeX stops at a float. */
+  inNote?: boolean;
   inTable?: boolean;
   /** The BibLaTeX key of each cited key. */
   citations: Map<string, string>;
@@ -54,7 +56,7 @@ type Notes = {
   held?: Array<{ note: AstNode; label: string }>;
   /** Inline notes that got a label. */
   inline: number;
-  /** Set where TeX loses the text of every footnote: inside another footnote or a box. */
+  /** Set where TeX loses the text of every footnote: inside another footnote, a table head or a box. */
   boxed: boolean;
   /** References rendered so far, and whether they print nothing, as in the short text of a caption. */
   references: number;
@@ -387,7 +389,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'code': case 'literal_inline': return `\\texttt{${escapeLatex(String(node.value ?? plain(node)))}}`;
     case 'math': return math(node, context);
     case 'cell_paragraph': return content();
-    case 'link': return link(node, context);
+    case 'link': return withHeldNotes(context, () => link(node, context));
     case 'autolink': return `\\url{${escapeUrl(String(node.href ?? node.value ?? ''))}}`;
     case 'image': return inlineImage(node, context);
     case 'footnote_ref': return footnoteReference(node, context);
@@ -773,10 +775,10 @@ function table(node: AstNode, context: Context): string {
   // The caption prints first, so its notes come first.
   const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
   const label = id ? `\\label{${context.label(id)}}` : '';
-  const captionText = node.caption ? `${captionCommand(node.caption, context)}${label} \\\\\n` : '';
+  const captionText = node.caption ? `${inBox(context, () => captionCommand(node.caption, context))}${label} \\\\\n` : '';
   const outerTable = context.inTable === true;
   context.inTable = true;
-  const lines = rows.map((row, rowIndex) => {
+  const renderRow = (row: AstNode, rowIndex: number): string => {
     const cells = row.children ?? [];
     const values: string[] = [];
     for (let column = 0; column < cells.length; column += 1) {
@@ -785,7 +787,8 @@ function table(node: AstNode, context: Context): string {
       if (span.covered === 'row') { values.push(''); continue; }
       if (span.covered === 'column') continue;
       const { colspan, rowspan } = span;
-      let rendered = (cell.children ?? []).map((block) => block.type === 'cell_paragraph' || block.type === 'paragraph' ? renderChildren(block.children ?? [], context) : renderBlock(block, context)).join(' ');
+      const content = (): string => (cell.children ?? []).map((block) => block.type === 'cell_paragraph' || block.type === 'paragraph' ? renderChildren(block.children ?? [], context) : renderBlock(block, context)).join(' ');
+      let rendered = rowspan > 1 ? inBox(context, content) : content();
       rendered = anchored(cell, rendered, context);
       if (rowspan > 1) rendered = `\\multirow{${rowspan}}{*}{${rendered}}`;
       const align = alignmentName(cell.align) ?? alignmentNames[column];
@@ -799,7 +802,9 @@ function table(node: AstNode, context: Context): string {
     }
     const ruled = headRows > 0 ? rowIndex === headRows - 1 : rowIndex === 0 && cells.some((cell) => cell.header === true);
     return `${values.join(' & ')} \\\\${ruled ? ' \\midrule' : ''}`;
-  });
+  };
+  // longtable keeps its repeated head in a box.
+  const lines = rows.map((row, rowIndex) => (rowIndex < headRows ? inBox(context, () => renderRow(row, rowIndex)) : renderRow(row, rowIndex)));
   context.inTable = outerTable;
   const repeatedHead = headRows > 0 ? `\\toprule\n${lines.slice(0, headRows).join('\n')}\n\\endfirsthead\n\\toprule\n${lines.slice(0, headRows).join('\n').replace(/\\phantomsection\\label\{[^}]*\}/g, '')}\n\\endhead\n${lines.slice(headRows).join('\n')}` : `\\toprule\n${lines.join('\n')}`;
   const tableNote = attr(node, 'note');
@@ -921,7 +926,13 @@ function figure(node: AstNode, context: Context): string {
   const label = figureLabel(node, context);
   const placementValue = attr(node, 'placement') ?? '';
   const placement = /^(?:h|t|b|p|!)+$/.test(placementValue) ? placementValue : 'htbp';
-  return `\\begin{figure}[${placement}]\n\\centering\n${rendered}${captionText}${label}\n\\end{figure}`;
+  return figureEnvironment(`${rendered}${captionText}${label}`, placement, context);
+}
+
+/** A figure that floats, or one that stays in its place inside a footnote. */
+function figureEnvironment(content: string, placement: string, context: Context): string {
+  if (context.inNote) return `\\begin{center}\\captionsetup{type=figure}\n${content}\n\\end{center}`;
+  return `\\begin{figure}[${placement}]\n\\centering\n${content}\n\\end{figure}`;
 }
 
 function figureGroup(node: AstNode, context: Context): string {
@@ -935,7 +946,7 @@ function figureGroup(node: AstNode, context: Context): string {
   }
   const rendered = panels.join('\\hfill\n') + anchors;
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
-  return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node, context) : ''}\n\\end{figure}`;
+  return figureEnvironment(`${rendered}${captionText}${captionText ? figureLabel(node, context) : ''}`, 'htbp', context);
 }
 
 function figureTarget(target: AstNode, context: Context): string {
@@ -1070,6 +1081,9 @@ function math(node: AstNode, context: Context): string {
 function literalBlock(value: string): string { return `\\begin{carvecode}\n${encodeLiteralBlock(value)}\n\\end{carvecode}`; }
 
 function inlineImage(node: AstNode, context: Context): string { return imageCommand(node, context); }
+/** Web formats that stop the build with "Unknown graphics extension". */
+const UNREADABLE_IMAGE = /\.(svgz?|gif|webp|avif|bmp|tiff?|ico)$/i;
+
 function imageCommand(node: AstNode, context: Context): string {
   const source = String(node.src ?? '');
   if (/^(?:https?:|data:)/i.test(source)) {
@@ -1081,6 +1095,11 @@ function imageCommand(node: AstNode, context: Context): string {
   // Checked after the characters are removed: `.{}./` becomes `../`.
   if (!insideAssetRoots(safePath, context.options)) {
     diagnostic(context, node, 'image-outside-root', `Image ${source} is outside the asset roots.`, 'dropped');
+    return `\\fbox{${escapeLatex(String(node.alt ?? 'image'))}}`;
+  }
+  const format = UNREADABLE_IMAGE.exec(safePath)?.[1];
+  if (format && !hasConvertedFile(safePath, context.options)) {
+    diagnostic(context, node, 'image-format-unsupported', `LuaLaTeX cannot read ${format.toUpperCase()} images, so ${source} is not printed. Convert it to PDF, PNG or JPEG.`, 'dropped');
     return `\\fbox{${escapeLatex(String(node.alt ?? 'image'))}}`;
   }
   if (safePath !== path) diagnostic(context, node, 'image-path-normalized', 'TeX-special characters were removed from the local image path.', 'normalized');
@@ -1100,13 +1119,19 @@ function footnoteReference(node: AstNode, context: Context): string {
   return placed ? noteMark(placed) : printNote(definition, context, notes.shared.has(definition));
 }
 
+/** Whether a note is one paragraph, the most that fits into the argument of a heading or link. */
+function isShortNote(note: AstNode): boolean {
+  const [first, ...rest] = note.children ?? [];
+  return note.type !== 'footnote' || (rest.length === 0 && first?.type === 'paragraph' && !first.caption);
+}
+
 function noteMark(label: string): string { return `\\textsuperscript{\\ref{${label}}}`; }
 
 /** The first reference to a note, with its text, or with only its mark where the text has to follow the block. */
 function printNote(note: AstNode, context: Context, shared: boolean): string {
   const { notes } = context;
   // Once a note is held, the later ones of its block are too, so that the numbers follow the text.
-  const hold = notes.held && (shared || notes.boxed || notes.held.length > 0);
+  const hold = notes.held && (shared || notes.boxed || notes.held.length > 0 || !isShortNote(note));
   if (!hold && !shared) return withHeldNotes(context, () => `\\footnote{${noteText(note, context)}}`);
   const label = note.type === 'footnote' ? context.label(noteKey(note), `fn:${String(note.key)}`) : context.label(`\0\0${notes.inline++}`, 'fn:inline');
   if (note.type === 'footnote') notes.labels.set(note, label);
@@ -1116,7 +1141,8 @@ function printNote(note: AstNode, context: Context, shared: boolean): string {
 }
 
 function noteText(note: AstNode, context: Context): string {
-  return inBox(context, () => renderChildren(note.children ?? [], context, note.type === 'footnote').trim());
+  const outer = context.inNote ?? false; context.inNote = true;
+  try { return inBox(context, () => renderChildren(note.children ?? [], context, note.type === 'footnote').trim()); } finally { context.inNote = outer; }
 }
 
 function inBox(context: Context, render: () => string): string {
