@@ -389,7 +389,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'code': case 'literal_inline': return `\\texttt{${escapeLatex(String(node.value ?? plain(node)))}}`;
     case 'math': return math(node, context);
     case 'cell_paragraph': return content();
-    case 'link': return link(node, context);
+    case 'link': return withHeldNotes(context, () => link(node, context));
     case 'autolink': return `\\url{${escapeUrl(String(node.href ?? node.value ?? ''))}}`;
     case 'image': return inlineImage(node, context);
     case 'footnote_ref': return footnoteReference(node, context);
@@ -787,7 +787,8 @@ function table(node: AstNode, context: Context): string {
       if (span.covered === 'row') { values.push(''); continue; }
       if (span.covered === 'column') continue;
       const { colspan, rowspan } = span;
-      let rendered = (cell.children ?? []).map((block) => block.type === 'cell_paragraph' || block.type === 'paragraph' ? renderChildren(block.children ?? [], context) : renderBlock(block, context)).join(' ');
+      const content = (): string => (cell.children ?? []).map((block) => block.type === 'cell_paragraph' || block.type === 'paragraph' ? renderChildren(block.children ?? [], context) : renderBlock(block, context)).join(' ');
+      let rendered = rowspan > 1 ? inBox(context, content) : content();
       rendered = anchored(cell, rendered, context);
       if (rowspan > 1) rendered = `\\multirow{${rowspan}}{*}{${rendered}}`;
       const align = alignmentName(cell.align) ?? alignmentNames[column];
@@ -1118,7 +1119,7 @@ function footnoteReference(node: AstNode, context: Context): string {
   return placed ? noteMark(placed) : printNote(definition, context, notes.shared.has(definition));
 }
 
-/** Whether a note is one paragraph, the most that fits into the argument of a heading. */
+/** Whether a note is one paragraph, the most that fits into the argument of a heading or link. */
 function isShortNote(note: AstNode): boolean {
   const [first, ...rest] = note.children ?? [];
   return note.type !== 'footnote' || (rest.length === 0 && first?.type === 'paragraph' && !first.caption);

@@ -17,7 +17,8 @@ const EXTENSIONS = ['', ...['pdf', 'png', 'jpg', 'jpeg', 'jbig2', 'jb2', 'mps', 
 /** Whether graphicx finds a readable file by appending an extension, such as `plot.svg.pdf` for `plot.svg`. */
 export function hasConvertedFile(path: string, options: PublishOptions): boolean {
   const target = resolve(options.assetRoot ?? process.cwd(), path);
-  return EXTENSIONS.some((extension) => extension !== '' && existsSync(target + extension));
+  // It does not look for EPS there.
+  return EXTENSIONS.some((extension) => extension !== '' && !/eps/i.test(extension) && existsSync(target + extension));
 }
 
 /** Whether the path TeX will open lies inside one of the roots, symlinks followed. */

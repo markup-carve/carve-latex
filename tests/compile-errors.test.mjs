@@ -130,7 +130,7 @@ test('a missing LuaLaTeX is named, not shown as a failed spawn', () => {
 test('a footnote TeX would lose or stop at prints after its block', () => {
   const texts = (value) => [value.split(/\\sbox0/)[0].includes('NoteText'), value.split('NoteText').length - 1];
   const long = 'NoteText\n\n    Second';
-  for (const [use, note] of [['|= a[^n] |\n| b |', 'NoteText'], ['|= a |\n| b |\n^ Cap[^n]', 'NoteText'], ['|= a[^n] |\n| b |', long], ['= Head[^n]', long], ['![a](a.png)\n^ Cap[^n]', long]]) {
+  for (const [use, note] of [['|= a[^n] |\n| b |', 'NoteText'], ['|= a |\n| b |\n^ Cap[^n]', 'NoteText'], ['|= a[^n] |\n| b |', long], ['= Head[^n]', long], ['![a](a.png)\n^ Cap[^n]', long], ['|= H |= I |\n| x[^n] | 1 |\n| ^ | 2 |', 'NoteText'], ['[li[^n]](http://x.y)', long]]) {
     assert.deepEqual(texts(tex(`${use}\n\n[^n]: ${note}\n`).value), [false, 1], use);
   }
   assert.match(tex('|= a^[NoteText] |\n| b |').value, /\\end\{longtable\}\\sbox0\{\\footnotemark\}\\footnotetext\{\\label\{fn:inline\}NoteText\}/);
@@ -140,6 +140,8 @@ test('a footnote TeX would lose or stop at prints after its block', () => {
 test('a converted file next to an unreadable image is used', () => {
   const directory = mkdtempSync(join(tmpdir(), 'carve-latex-image-'));
   for (const file of ['a.svg', 'a.svg.pdf']) writeFileSync(join(directory, file), '');
+  writeFileSync(join(directory, 'b.gif.eps'), '');
+  assert.deepEqual(codes(tex('![x](b.gif)\n', { assetRoot: directory })), ['image-format-unsupported']);
   const result = tex('![x](a.svg)\n', { assetRoot: directory });
   assert.deepEqual(codes(result), []); assert.match(result.value, /includegraphics/);
 });
