@@ -20,7 +20,7 @@ Notable changes to `@markup-carve/carve-latex`.
 - A citation key that BibLaTeX can read is written unchanged. A `.bib` file adapted to the old spelling, such as `foo-bar` for `foo+bar`, needs the real key again. A key it cannot read is changed and reported as `citation-key-changed` (#67).
 - The `book`, `thesis` and `technical-report` presets print a top-level heading as a chapter. Pass `--class article` for sections (#72).
 - A single file expands its `{{ path }}` includes from its own directory and below. Pass `--no-includes` to keep the directives (#69).
-- A file, or a chapter of a project, expands at most 1,000 includes. The rest stay as directives and are reported on stderr as `include-budget`. `--strict` refuses them in a single file; a project build only warns. Split a file that needs more (#78).
+- A file, or a chapter of a project, expands at most 1,000 includes, refused ones counted. The rest stay as directives and are reported on stderr as `include-budget`. `--strict` refuses them in a single file; a project build only warns. Split a file that needs more (#78).
 
 ### Fixes
 
