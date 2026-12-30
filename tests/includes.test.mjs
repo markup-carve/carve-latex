@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readProject, renderAst, reportToSarif } from '../dist/index.js';
+import { readDocument } from '../dist/project.js';
 
 const project = (files, manifest = 'version: 1\nchapters: [one.crv]\n') => {
   const root = mkdtempSync(join(tmpdir(), 'carve-latex-includes-'));
@@ -63,6 +64,25 @@ test('breaks a cycle between two included files', () => {
   const root = project({ 'one.crv': '{{ two.crv }}\n', 'two.crv': 'Two.\n\n{{ one.crv }}\n' });
   const result = readProject(join(root, 'book.yml'));
   assert.equal(result.includeWarnings.some((warning) => warning.rule === 'include-cycle'), true);
+});
+
+test('expands at most 1,000 includes per chapter and reports the rest', () => {
+  const root = project({
+    'one.crv': '{{ part.crv }}\n\n'.repeat(1001),
+    'two.crv': '{{ part.crv }}\n',
+    'part.crv': 'Part.\n',
+  }, 'version: 1\nchapters: [one.crv, two.crv]\n');
+  const result = readProject(join(root, 'book.yml'));
+  assert.equal(paragraphs(result.document).filter((text) => text === 'Part.').length, 1001);
+  assert.deepEqual(result.includeWarnings.map((warning) => warning.rule), ['include-budget']);
+  assert.match(renderAst(result.document).value, /\\\{\\\{ part\.crv \\\}\\\}/);
+});
+
+test('a single file past the include cap fails strict rendering', () => {
+  const root = project({ 'one.crv': '{{ part.crv }}\n\n'.repeat(1001), 'part.crv': 'Part.\n' });
+  const result = readDocument(join(root, 'one.crv'));
+  assert.deepEqual(result.includeWarnings.map((warning) => warning.rule), ['include-budget']);
+  assert.throws(() => renderAst(result.document, { strict: true }), /Strict publishing rejected/);
 });
 
 test('a refused target is reported by the path the directive wrote, not by a host path', () => {

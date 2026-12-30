@@ -8,6 +8,8 @@ Convert Carve 0.2 documents to editable LaTeX or PDF with LuaLaTeX. The package 
 
 ## Install
 
+Node.js 20.19 or later is required. Building a PDF also needs LuaLaTeX.
+
 ```sh
 npm install -g @markup-carve/carve-latex
 ```
