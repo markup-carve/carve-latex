@@ -32,7 +32,7 @@ test('a footnote that refers to itself names its own number', () => {
 });
 
 test('a footnote in a caption stays out of the list of figures', () => {
-  assert.match(tex('![a](a.png)\n^ Title^[note]\n').value, /\\caption\[\{Title\}\]\{Title\\footnote\{note\}\}/);
+  assert.match(tex('![a](a.png)\n^ Title^[note]\n').value, /\\caption\[\{Title\}\]\{Title\\textsuperscript\{\\ref\{fn:inline\}\}\}\n\\end\{figure\}\\sbox0\{\\footnotemark\}\\footnotetext\{\\label\{fn:inline\}note\}/);
   // The short text has no note, so it needs no box, which could not wrap.
   assert.match(tex('![a](a.png)\n^ {=[long text^[note]]{.some}=}\n').value, /\\caption\[\{\\hl\{long text\}\}\]\{\\hl\{\\mbox\{/);
 });
@@ -130,7 +130,7 @@ test('a missing LuaLaTeX is named, not shown as a failed spawn', () => {
 test('a footnote TeX would lose or stop at prints after its block', () => {
   const texts = (value) => [value.split(/\\sbox0/)[0].includes('NoteText'), value.split('NoteText').length - 1];
   const long = 'NoteText\n\n    Second';
-  for (const [use, note] of [['|= a[^n] |\n| b |', 'NoteText'], ['|= a |\n| b |\n^ Cap[^n]', 'NoteText'], ['|= a[^n] |\n| b |', long], ['= Head[^n]', long], ['![a](a.png)\n^ Cap[^n]', long], ['|= H |= I |\n| x[^n] | 1 |\n| ^ | 2 |', 'NoteText'], ['[li[^n]](http://x.y)', long]]) {
+  for (const [use, note] of [['|= a[^n] |\n| b |', 'NoteText'], ['|= a |\n| b |\n^ Cap[^n]', 'NoteText'], ['|= a[^n] |\n| b |', long], ['= Head[^n]', long], ['![a](a.png)\n^ Cap[^n]', long], ['![a](a.png)\n^ Cap[^n]', 'NoteText'], ['> q\n^ Cap[^n]', 'NoteText'], ['::: figure\n![a](a.png)\n^ One[^n]\n:::\n^ Both', 'NoteText'], ['|= H |= I |\n| x[^n] | 1 |\n| ^ | 2 |', 'NoteText'], ['[li[^n]](http://x.y)', long]]) {
     assert.deepEqual(texts(tex(`${use}\n\n[^n]: ${note}\n`).value), [false, 1], use);
   }
   assert.match(tex('|= a^[NoteText] |\n| b |').value, /\\end\{longtable\}\\sbox0\{\\footnotemark\}\\footnotetext\{\\label\{fn:inline\}NoteText\}/);
