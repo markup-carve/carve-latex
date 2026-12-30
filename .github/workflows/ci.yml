@@ -107,6 +107,14 @@ jobs:
           done
           pdfinfo -dests examples/notes.pdf | grep Hfootnote
           test "$(pdfinfo -dests examples/notes.pdf | grep -c Hfootnote)" -eq 9
+      # A float inside a footnote and an image format LuaLaTeX cannot read both stop the build.
+      - name: A figure in a footnote and an SVG image compile
+        run: |
+          printf 'Text[^a].\n\n[^a]: Note\n\n    > Quoted\n    ^ CaptionA\n\n![DescriptionB](plot.svg)\n' > examples/figures.crv
+          node dist/cli.js examples/figures.crv --pdf --output examples/figures.pdf --source-date-epoch 0
+          for word in 'Figure 1: CaptionA' DescriptionB; do
+            pdftotext examples/figures.pdf - | grep -qF "$word" || { echo "::error::missing from the PDF: $word"; exit 1; }
+          done
       - run: node dist/cli.js --project examples/book.carve-latex.yml --output examples/book.tex --sarif examples/book.sarif
       - run: test -s examples/book.tex && test -s examples/book.sarif
       - run: node dist/cli.js --project examples/book.carve-latex.yml --pdf --preset book --output examples/book.pdf --quality-gate

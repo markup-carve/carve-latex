@@ -95,3 +95,33 @@ test('a hard break in a table cell does not end the row', () => {
   const { value } = renderAst(tree, { standalone: false });
   assert.match(value, /a\\newline b/); assert.match(value, /a\\leavevmode\\\\\{\}b/);
 });
+
+test('a figure inside a footnote does not float', () => {
+  const block = (text) => text.replace(/^(?=.)/gm, '    ');
+  for (const [source, caption] of [['![a](a.png)\n^ Cap', /\\caption\{Cap\}/], ['> q\n^ Cap', /\\caption\{Cap\}/], ['::: figure\n![a](a.png)\n^ One\n:::\n^ Both', /\\subcaption\{One\}[\s\S]*\\caption\{Both\}/]]) {
+    for (const use of ['t[^n]', 't[^n] u[^n]', '= Head[^n]', '|= a[^n] |\n| b |']) {
+      const { value } = tex(`${use}\n\n[^n]: x\n\n${block(source)}\n`);
+      assert.doesNotMatch(value, /begin\{figure\}/, value);
+      assert.match(value, /\\begin\{center\}\\captionsetup\{type=figure\}/); assert.match(value, caption);
+    }
+    assert.match(tex(`t[^n]\n\n${source}\n\n[^n]: x\n`).value, /begin\{figure\}/);
+  }
+});
+
+test('an image format LuaLaTeX cannot read is reported and prints its description', () => {
+  for (const file of ['a.svg', 'a.SVG', 'a.svgz', 'a.gif', 'a.webp', 'a.avif', 'a.bmp', 'a.tif', 'a.tiff', 'a.ico']) {
+    const result = tex(`![The plot](${file})\n`);
+    assert.deepEqual(codes(result), ['image-format-unsupported'], file);
+    assert.match(result.value, /\\fbox\{The plot\}/); assert.doesNotMatch(result.value, /includegraphics/);
+  }
+  for (const file of ['a.png', 'a.jpg', 'a.JPEG', 'a.pdf', 'a.svg.png', 'svg', 'a.eps']) assert.match(tex(`![x](${file})\n`).value, /includegraphics/, file);
+  assert.throws(() => tex('![x](a.svg)\n', { strict: true }), /Strict/);
+});
+
+test('a missing LuaLaTeX is named, not shown as a failed spawn', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'carve-latex-tool-'));
+  writeFileSync(join(directory, 'a.crv'), 'Text.\n');
+  const cli = new URL('../dist/cli.js', import.meta.url).pathname;
+  const run = spawnSync(process.execPath, [cli, 'a.crv', '--pdf'], { cwd: directory, encoding: 'utf8', env: { ...process.env, PATH: directory } });
+  assert.equal(run.status, 1); assert.match(run.stderr, /^LuaLaTeX was not found\. Install TeX Live/); assert.doesNotMatch(run.stderr, /ENOENT/);
+});

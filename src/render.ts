@@ -21,6 +21,8 @@ type Context = {
   /** The LaTeX label of an id, made from `name` where the id itself should not show. */
   label: (id: string, name?: string) => string;
   inFigure?: boolean;
+  /** Set inside a footnote, where TeX stops at a float. */
+  inNote?: boolean;
   inTable?: boolean;
   /** The BibLaTeX key of each cited key. */
   citations: Map<string, string>;
@@ -921,7 +923,13 @@ function figure(node: AstNode, context: Context): string {
   const label = figureLabel(node, context);
   const placementValue = attr(node, 'placement') ?? '';
   const placement = /^(?:h|t|b|p|!)+$/.test(placementValue) ? placementValue : 'htbp';
-  return `\\begin{figure}[${placement}]\n\\centering\n${rendered}${captionText}${label}\n\\end{figure}`;
+  return figureEnvironment(`${rendered}${captionText}${label}`, placement, context);
+}
+
+/** A figure that floats, or one that stays in its place inside a footnote. */
+function figureEnvironment(content: string, placement: string, context: Context): string {
+  if (context.inNote) return `\\begin{center}\\captionsetup{type=figure}\n${content}\n\\end{center}`;
+  return `\\begin{figure}[${placement}]\n\\centering\n${content}\n\\end{figure}`;
 }
 
 function figureGroup(node: AstNode, context: Context): string {
@@ -935,7 +943,7 @@ function figureGroup(node: AstNode, context: Context): string {
   }
   const rendered = panels.join('\\hfill\n') + anchors;
   const captionText = node.caption ? `\n${captionCommand(node.caption, context)}` : '';
-  return `\\begin{figure}[htbp]\n\\centering\n${rendered}${captionText}${captionText ? figureLabel(node, context) : ''}\n\\end{figure}`;
+  return figureEnvironment(`${rendered}${captionText}${captionText ? figureLabel(node, context) : ''}`, 'htbp', context);
 }
 
 function figureTarget(target: AstNode, context: Context): string {
@@ -1070,6 +1078,9 @@ function math(node: AstNode, context: Context): string {
 function literalBlock(value: string): string { return `\\begin{carvecode}\n${encodeLiteralBlock(value)}\n\\end{carvecode}`; }
 
 function inlineImage(node: AstNode, context: Context): string { return imageCommand(node, context); }
+/** Web formats that stop the build with "Unknown graphics extension". */
+const UNREADABLE_IMAGE = /\.(svgz?|gif|webp|avif|bmp|tiff?|ico)$/i;
+
 function imageCommand(node: AstNode, context: Context): string {
   const source = String(node.src ?? '');
   if (/^(?:https?:|data:)/i.test(source)) {
@@ -1081,6 +1092,11 @@ function imageCommand(node: AstNode, context: Context): string {
   // Checked after the characters are removed: `.{}./` becomes `../`.
   if (!insideAssetRoots(safePath, context.options)) {
     diagnostic(context, node, 'image-outside-root', `Image ${source} is outside the asset roots.`, 'dropped');
+    return `\\fbox{${escapeLatex(String(node.alt ?? 'image'))}}`;
+  }
+  const format = UNREADABLE_IMAGE.exec(safePath)?.[1];
+  if (format) {
+    diagnostic(context, node, 'image-format-unsupported', `LuaLaTeX cannot read ${format.toUpperCase()} images, so ${source} is not printed. Convert it to PDF, PNG or JPEG.`, 'dropped');
     return `\\fbox{${escapeLatex(String(node.alt ?? 'image'))}}`;
   }
   if (safePath !== path) diagnostic(context, node, 'image-path-normalized', 'TeX-special characters were removed from the local image path.', 'normalized');
@@ -1116,7 +1132,8 @@ function printNote(note: AstNode, context: Context, shared: boolean): string {
 }
 
 function noteText(note: AstNode, context: Context): string {
-  return inBox(context, () => renderChildren(note.children ?? [], context, note.type === 'footnote').trim());
+  const outer = context.inNote ?? false; context.inNote = true;
+  try { return inBox(context, () => renderChildren(note.children ?? [], context, note.type === 'footnote').trim()); } finally { context.inNote = outer; }
 }
 
 function inBox(context: Context, render: () => string): string {

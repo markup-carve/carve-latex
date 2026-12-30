@@ -113,7 +113,7 @@ A key is written as it stands, so `DBLP:conf/icse/Doe20` and `foo+bar` match the
 - page breaks: a thematic break with the class `page-break` (`{.page-break}` on the line above `***`) writes `\clearpage` instead of a rule
 - injection-safe syntax-highlighted code blocks with compact language labels
 - CSV and TSV fences color every field (value, quoted string, separator) and bold the header record, including doubled quotes
-- footnotes and inline footnotes; a footnote with several references prints once, and every reference shows its number
+- footnotes and inline footnotes; a footnote with several references prints once, and every reference shows its number; a captioned figure inside a footnote stays in the footnote instead of floating
 - small caps (`\textsc`) and ruby annotations stacked over their base text, for AST JSON input
 - table of contents, indexes and glossaries
 - abstracts, keywords, dedications, acknowledgements, epigraphs, appendices, and lists of figures/tables
@@ -164,7 +164,7 @@ Rendering returns the generated value and a versioned report:
 }
 ```
 
-Every unsupported or target-specific construct is classified as `normalized`, `degraded`, or `dropped`; supported content is silent. A snippet use without a single matching definition, or one that uses itself, stays as its source text and is reported as `snippet-unresolved` or `snippet-cycle`. Remote images are not downloaded implicitly. Non-LaTeX raw blocks are rendered visibly and diagnosed. Comments are intentionally dropped and diagnosed. `--strict` turns degradation or loss into a failed build.
+Every unsupported or target-specific construct is classified as `normalized`, `degraded`, or `dropped`; supported content is silent. A snippet use without a single matching definition, or one that uses itself, stays as its source text and is reported as `snippet-unresolved` or `snippet-cycle`. Remote images are not downloaded implicitly. LuaLaTeX cannot read SVG, GIF, WebP, AVIF, BMP, TIFF or ICO images: such an image prints its description and is reported as `image-format-unsupported`, so convert it to PDF, PNG or JPEG first. Non-LaTeX raw blocks are rendered visibly and diagnosed. Comments are intentionally dropped and diagnosed. `--strict` turns degradation or loss into a failed build.
 
 `--fail-on normalized|degraded|dropped` gives release pipelines a precise threshold. The `failOn` option does the same in the library, where rendering throws, and in a project's `publish` settings; `--fail-on` overrides the project. The command line writes the output and the report before it fails. A diagnostic for a project chapter or for content an include brought in carries `source.file`, the absolute path of that file, and its line and column are counted there. `--sarif diagnostics.sarif` emits source-positioned diagnostics for code-scanning systems. SARIF results point at that file too. The report and project formats have JSON Schemas under `resources/`.
 
