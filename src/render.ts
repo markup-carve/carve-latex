@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { insideAssetRoots } from './asset-roots.js';
+import { hasConvertedFile, insideAssetRoots } from './asset-roots.js';
 import { fragment, nodeId, walk } from './chapters.js';
 import { bibField, bibVerbatim, citationKey, encodeLiteralBlock, escapeIndex, escapeLatex, escapeUrl, safeLabel, texPath } from './escape.js';
 import { metadataOptions, readMetadata } from './metadata.js';
@@ -56,7 +56,7 @@ type Notes = {
   held?: Array<{ note: AstNode; label: string }>;
   /** Inline notes that got a label. */
   inline: number;
-  /** Set where TeX loses the text of every footnote: inside another footnote or a box. */
+  /** Set where TeX loses the text of every footnote: inside another footnote, a table head or a box. */
   boxed: boolean;
   /** References rendered so far, and whether they print nothing, as in the short text of a caption. */
   references: number;
@@ -775,10 +775,10 @@ function table(node: AstNode, context: Context): string {
   // The caption prints first, so its notes come first.
   const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
   const label = id ? `\\label{${context.label(id)}}` : '';
-  const captionText = node.caption ? `${captionCommand(node.caption, context)}${label} \\\\\n` : '';
+  const captionText = node.caption ? `${inBox(context, () => captionCommand(node.caption, context))}${label} \\\\\n` : '';
   const outerTable = context.inTable === true;
   context.inTable = true;
-  const lines = rows.map((row, rowIndex) => {
+  const renderRow = (row: AstNode, rowIndex: number): string => {
     const cells = row.children ?? [];
     const values: string[] = [];
     for (let column = 0; column < cells.length; column += 1) {
@@ -801,7 +801,9 @@ function table(node: AstNode, context: Context): string {
     }
     const ruled = headRows > 0 ? rowIndex === headRows - 1 : rowIndex === 0 && cells.some((cell) => cell.header === true);
     return `${values.join(' & ')} \\\\${ruled ? ' \\midrule' : ''}`;
-  });
+  };
+  // longtable keeps its repeated head in a box.
+  const lines = rows.map((row, rowIndex) => (rowIndex < headRows ? inBox(context, () => renderRow(row, rowIndex)) : renderRow(row, rowIndex)));
   context.inTable = outerTable;
   const repeatedHead = headRows > 0 ? `\\toprule\n${lines.slice(0, headRows).join('\n')}\n\\endfirsthead\n\\toprule\n${lines.slice(0, headRows).join('\n').replace(/\\phantomsection\\label\{[^}]*\}/g, '')}\n\\endhead\n${lines.slice(headRows).join('\n')}` : `\\toprule\n${lines.join('\n')}`;
   const tableNote = attr(node, 'note');
@@ -1095,7 +1097,7 @@ function imageCommand(node: AstNode, context: Context): string {
     return `\\fbox{${escapeLatex(String(node.alt ?? 'image'))}}`;
   }
   const format = UNREADABLE_IMAGE.exec(safePath)?.[1];
-  if (format) {
+  if (format && !hasConvertedFile(safePath, context.options)) {
     diagnostic(context, node, 'image-format-unsupported', `LuaLaTeX cannot read ${format.toUpperCase()} images, so ${source} is not printed. Convert it to PDF, PNG or JPEG.`, 'dropped');
     return `\\fbox{${escapeLatex(String(node.alt ?? 'image'))}}`;
   }
@@ -1116,13 +1118,19 @@ function footnoteReference(node: AstNode, context: Context): string {
   return placed ? noteMark(placed) : printNote(definition, context, notes.shared.has(definition));
 }
 
+/** Whether a note is one paragraph, the most that fits into the argument of a heading. */
+function isShortNote(note: AstNode): boolean {
+  const [first, ...rest] = note.children ?? [];
+  return note.type !== 'footnote' || (rest.length === 0 && first?.type === 'paragraph' && !first.caption);
+}
+
 function noteMark(label: string): string { return `\\textsuperscript{\\ref{${label}}}`; }
 
 /** The first reference to a note, with its text, or with only its mark where the text has to follow the block. */
 function printNote(note: AstNode, context: Context, shared: boolean): string {
   const { notes } = context;
   // Once a note is held, the later ones of its block are too, so that the numbers follow the text.
-  const hold = notes.held && (shared || notes.boxed || notes.held.length > 0);
+  const hold = notes.held && (shared || notes.boxed || notes.held.length > 0 || !isShortNote(note));
   if (!hold && !shared) return withHeldNotes(context, () => `\\footnote{${noteText(note, context)}}`);
   const label = note.type === 'footnote' ? context.label(noteKey(note), `fn:${String(note.key)}`) : context.label(`\0\0${notes.inline++}`, 'fn:inline');
   if (note.type === 'footnote') notes.labels.set(note, label);

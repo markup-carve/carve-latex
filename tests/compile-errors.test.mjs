@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { cslToBiblatex, prepareDiagrams, readProject, renderAst, renderCarve } from '../dist/index.js';
 
 const tex = (source, options = {}) => renderCarve(source, { standalone: false, ...options });
@@ -121,7 +122,24 @@ test('an image format LuaLaTeX cannot read is reported and prints its descriptio
 test('a missing LuaLaTeX is named, not shown as a failed spawn', () => {
   const directory = mkdtempSync(join(tmpdir(), 'carve-latex-tool-'));
   writeFileSync(join(directory, 'a.crv'), 'Text.\n');
-  const cli = new URL('../dist/cli.js', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
   const run = spawnSync(process.execPath, [cli, 'a.crv', '--pdf'], { cwd: directory, encoding: 'utf8', env: { ...process.env, PATH: directory } });
   assert.equal(run.status, 1); assert.match(run.stderr, /^LuaLaTeX was not found\. Install TeX Live/); assert.doesNotMatch(run.stderr, /ENOENT/);
+});
+
+test('a footnote TeX would lose or stop at prints after its block', () => {
+  const texts = (value) => [value.split(/\\sbox0/)[0].includes('NoteText'), value.split('NoteText').length - 1];
+  const long = 'NoteText\n\n    Second';
+  for (const [use, note] of [['|= a[^n] |\n| b |', 'NoteText'], ['|= a |\n| b |\n^ Cap[^n]', 'NoteText'], ['|= a[^n] |\n| b |', long], ['= Head[^n]', long], ['![a](a.png)\n^ Cap[^n]', long]]) {
+    assert.deepEqual(texts(tex(`${use}\n\n[^n]: ${note}\n`).value), [false, 1], use);
+  }
+  assert.match(tex('|= a^[NoteText] |\n| b |').value, /\\end\{longtable\}\\sbox0\{\\footnotemark\}\\footnotetext\{\\label\{fn:inline\}NoteText\}/);
+  assert.match(tex('|= a |\n| b[^n] |\n\n[^n]: NoteText\n').value, /b\\footnote\{NoteText\}/);
+});
+
+test('a converted file next to an unreadable image is used', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'carve-latex-image-'));
+  for (const file of ['a.svg', 'a.svg.pdf']) writeFileSync(join(directory, file), '');
+  const result = tex('![x](a.svg)\n', { assetRoot: directory });
+  assert.deepEqual(codes(result), []); assert.match(result.value, /includegraphics/);
 });
