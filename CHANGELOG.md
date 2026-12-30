@@ -4,6 +4,46 @@ Notable changes to `@markup-carve/carve-latex`.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-30
+
+### Breaking
+
+- The package requires Node.js 20.19 or later, which the Carve engine 0.2.4 needs. Update Node.js 20.0 to 20.18 before installing (#78).
+- LaTeX output is refused when the output path ends in `.pdf`, also when the path comes from a project's `output`. Add `--pdf` or `--bundle`, or pass `--output` with a `.tex` name (#72).
+- `failOn` now works in library calls, where rendering throws, and in a project's `publish` settings. An unknown, empty or missing threshold is refused (#72).
+- `--strict` and `--fail-on` stop on findings that were not reported before. Fix the source, or leave the option out:
+  - an include that was not expanded (#69);
+  - a comment between table rows (#68);
+  - a footnote that is defined twice (#67, #75);
+  - a printed snippet use that stays as source, and a `dot`, `graphviz` or `vega-lite` fence (#72);
+  - an image in a format LuaLaTeX cannot read (#77).
+- A citation key that BibLaTeX can read is written unchanged. A `.bib` file adapted to the old spelling, such as `foo-bar` for `foo+bar`, needs the real key again. A key it cannot read is changed and reported as `citation-key-changed` (#67).
+- The `book`, `thesis` and `technical-report` presets print a top-level heading as a chapter. Pass `--class article` for sections (#72).
+- A single file expands its `{{ path }}` includes from its own directory and below. Pass `--no-includes` to keep the directives (#69).
+
+### Fixes
+
+- Highlighted code keeps every character. `$n`, `1e3`, `1_000` and `12px` lost theirs (#66).
+- An ordered list prints the style and delimiter the author wrote (#66).
+- Only `[x]` prints a checked box. Other task states print an open box and are reported as `task-state-normalized` (#66).
+- A width on the line above an image applies to that image (#66).
+- A footnote with several references prints once, under one number. Notes that refer to each other no longer grow the output exponentially (#71).
+- A footnote inside another note, a superscript, a subscript, ruby, a described term, or highlighted, underlined or struck text keeps its text (#71).
+- A footnote in a table head, a table caption or a cell that spans rows keeps its text (#77).
+- A footnote in a heading no longer stops a build with a table of contents (#75), and one with more than one block no longer stops it in a heading or a link (#77).
+- A captioned image, quote or code block inside a footnote no longer stops the build (#77).
+- An SVG, GIF, WebP, AVIF, BMP, TIFF or ICO image no longer stops the build. It prints its description and is reported as `image-format-unsupported` (#77).
+- Struck or underlined text in a highlight no longer stops the build (#75).
+- A table read from AST JSON keeps its spans when they are given as counts only, and a vertical alignment in a head cell applies to its column (#70).
+- Headings whose ids differ only in characters a LaTeX label cannot hold keep separate labels (#71), and so do abbreviations such as `C`, `C++` and `C#` in a glossary (#75).
+- The citation key `*` no longer takes the entry of the key `untitled` (#75).
+- A bibliography entry from the library, `--doi` or CSL no longer gets a second, unresolved record (#67).
+- A project may use snippets and citations together (#69).
+- Diagnostics and SARIF results of a project name the chapter they belong to (#69).
+- `--watch` follows chapters that are added to the manifest later (#69).
+- A build that fails its threshold no longer cuts off output that goes to a pipe (#72).
+- A missing LuaLaTeX or Biber is named, with what to do, instead of `spawnSync lualatex ENOENT` (#77).
+
 ## [0.2.3] - 2026-12-15
 
 ### Improvements

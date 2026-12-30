@@ -24,7 +24,7 @@ Installing from the git URL works too, for a branch or an unreleased commit. It 
 npm install github:markup-carve/carve-latex
 ```
 
-Generating `.tex` needs only Node.js 20+. PDF compilation additionally needs LuaLaTeX. Bibliographies use Biber; indexes use MakeIndex; glossaries use `makeglossaries` when installed.
+Generating `.tex` needs only Node.js 20.19 or later. PDF compilation additionally needs LuaLaTeX. Bibliographies use Biber; indexes use MakeIndex; glossaries use `makeglossaries` when installed.
 
 ## Use
 

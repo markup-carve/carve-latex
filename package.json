@@ -1,6 +1,6 @@
 {
   "name": "@markup-carve/carve-latex",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Publication-grade Carve to LaTeX and PDF publishing",
   "type": "module",
   "bin": {
@@ -24,7 +24,7 @@
     "prepare": "npm run build"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19"
   },
   "repository": {
     "type": "git",
