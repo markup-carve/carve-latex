@@ -56,7 +56,7 @@ type Notes = {
   held?: Array<{ note: AstNode; label: string }>;
   /** Inline notes that got a label. */
   inline: number;
-  /** Set where TeX loses the text of every footnote: inside another footnote, a table head or a box. */
+  /** Set where TeX loses the text of every footnote: inside another footnote, a float, a table head or a box. */
   boxed: boolean;
   /** References rendered so far, and whether they print nothing, as in the short text of a caption. */
   references: number;
@@ -334,7 +334,7 @@ function renderBlock(block: AstNode, context: Context): string {
   const node = withImageWidth(block);
   // 0.2 has no figure node: a caption belongs to the block it describes (C2-A
   // caption slots on paragraph, block_quote, code_block, table and include).
-  if (node.caption && node.type !== 'table' && node.type !== 'figure_group' && !context.inFigure) return withHeldNotes(context, () => figure(node, context));
+  if (node.caption && node.type !== 'table' && node.type !== 'figure_group' && !context.inFigure) return withHeldNotes(context, () => inBox(context, () => figure(node, context)));
   switch (node.type) {
     case 'document': return renderChildren(node.children ?? [], context, true);
     case 'frontmatter': case 'footnote': case 'link_reference_definition': case 'abbreviation_def': case 'citation_definition': case 'snippet_definition': return '';
@@ -352,7 +352,7 @@ function renderBlock(block: AstNode, context: Context): string {
     case 'definition_term': return renderChildren(node.children ?? [], context);
     case 'definition_description': return renderChildren(node.children ?? [], context, true);
     case 'table_row': case 'table_cell': return renderChildren(node.children ?? [], context);
-    case 'figure_group': return withHeldNotes(context, () => figureGroup(node, context));
+    case 'figure_group': return withHeldNotes(context, () => inBox(context, () => figureGroup(node, context)));
     case 'admonition': return admonition(node, context);
     case 'div': return div(node, context);
     case 'line_block': return nested('verse', node, context, () => (node.children ?? []).filter((line) => line.type === 'line').map((line) => renderLine(line, context) || '\\leavevmode').join('\\\\{}\n'));

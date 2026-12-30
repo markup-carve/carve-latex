@@ -31,6 +31,7 @@ Notable changes to `@markup-carve/carve-latex`.
 - A footnote inside another note, a superscript, a subscript, ruby, a described term, or highlighted, underlined or struck text keeps its text (#71).
 - A footnote in a table head, a table caption or a cell that spans rows keeps its text (#77).
 - A footnote in a heading no longer stops a build with a table of contents (#75), and one with more than one block no longer stops it in a heading or a link (#77).
+- A footnote in the caption of a figure, quote, code block or figure group keeps its text (#79).
 - A captioned image, quote or code block inside a footnote no longer stops the build (#77).
 - An SVG, GIF, WebP, AVIF, BMP, TIFF or ICO image no longer stops the build. It prints its description and is reported as `image-format-unsupported` (#77).
 - Struck or underlined text in a highlight no longer stops the build (#75).

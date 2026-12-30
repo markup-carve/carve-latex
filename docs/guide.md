@@ -113,7 +113,7 @@ A key is written as it stands, so `DBLP:conf/icse/Doe20` and `foo+bar` match the
 - page breaks: a thematic break with the class `page-break` (`{.page-break}` on the line above `***`) writes `\clearpage` instead of a rule
 - injection-safe syntax-highlighted code blocks with compact language labels
 - CSV and TSV fences color every field (value, quoted string, separator) and bold the header record, including doubled quotes
-- footnotes and inline footnotes; a footnote with several references prints once, and every reference shows its number; a note first used in a table head or caption, or a long note in a heading, prints after that block; a captioned figure inside a footnote stays there instead of floating
+- footnotes and inline footnotes; a footnote with several references prints once, and every reference shows its number; a note first used in a figure, a table head or a caption, or a long note in a heading, prints after that block; a captioned figure inside a footnote stays there instead of floating
 - small caps (`\textsc`) and ruby annotations stacked over their base text, for AST JSON input
 - table of contents, indexes and glossaries
 - abstracts, keywords, dedications, acknowledgements, epigraphs, appendices, and lists of figures/tables
