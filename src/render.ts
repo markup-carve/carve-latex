@@ -384,7 +384,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'strong': return command('textbf', content());
     case 'underline': return boxed(() => command('uline', content()));
     case 'strike': case 'delete': return boxed(() => command('sout', content()));
-    case 'highlight': return context.unmarked ? content() : boxed(() => {
+    case 'highlight': return context.unmarked || context.highlighted ? content() : boxed(() => {
       const inner = movingInlines(node.children ?? [], context, (items) => highlighted(context, 'letters', () => renderChildren(items, context)));
       return `${inner.labels ? `\\phantomsection${inner.labels}` : ''}${command('hl', inner.text)}`;
     });
