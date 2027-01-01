@@ -121,3 +121,23 @@ test('a heading with display math builds and prints in the table of contents', {
   const text = pdfText('= T $$`x`{#eq}\n\n== U {=a $$`\\begin{split}y&=1\\\\z&=2\\end{split}` b=}\n', { tableOfContents: true });
   assert.match(text, /Contents 1 T ?x .*1 T x \(1\) 1\.1 U ?a /);
 });
+
+test('text that an extension, inert math or an unresolved reference prints in a highlight stays outside a box, so it can wrap', () => {
+  assert.equal(tex('{=x :foo[a *b* $`y`]=}\n'), '\\hl{x a \\textbf{b} \\mbox{\\(y\\)}}');
+  assert.equal(tex('{=x $`\\foo b`=}\n'), '\\hl{x \\texttt{\\textbackslash{}foo b}}');
+  assert.equal(tex('{=x $$`\\foo b`=}\n'), '\\hl{x \\texttt{\\textbackslash{}foo b}}');
+  assert.equal(tex('{=x </#nope>=}\n'), '\\hl{x </\\#nope>}');
+  const fallback = [{ type: 'text', value: 'long text' }];
+  const highlight = (child) => renderAst({ type: 'document', children: [{ type: 'paragraph', children: [{ type: 'highlight', children: [child] }] }] }, { standalone: false }).value.trim();
+  assert.equal(highlight({ type: 'inline_extension', name: 'foo', fallback }), '\\hl{long text}');
+  assert.equal(highlight({ type: 'unknown', value: 'long text' }), '\\hl{long text}');
+});
+
+test('display math in a footnote of a highlight stays in the footnote', () => {
+  assert.equal(tex('{=x^[n $$`y`{#eq}]=}\n'), '\\hl{x\\mbox{\\textsuperscript{\\ref{fn:inline}}}}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:inline}n \\begin{equation}\\label{eq}\ny\n\\end{equation}}');
+});
+
+test('long extension text in a highlight prints whole', { skip }, () => {
+  const text = `${'word '.repeat(40)}last`;
+  assert.match(pdfText(`{=x :foo[${text}] y=}\n`), new RegExp(`x ${text} y`));
+});

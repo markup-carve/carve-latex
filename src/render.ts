@@ -446,10 +446,8 @@ function renderInline(node: AstNode, context: Context): string {
   }
 }
 
-// What soul can read inside \hl: characters, and font commands around them.
-const LETTERS = new Set(['text', 'smart_punctuation', 'code', 'literal_inline', 'soft_break', 'hard_break', 'non_breaking_space',
-  'caption_number', 'symbol', 'mention', 'comment', 'critic_comment', 'raw_inline']);
-const FONTS = new Set(['emphasis', 'strong', 'small_caps', 'span', 'highlight']);
+// What soul cannot read inside \hl. Anything else is characters, or font commands around them.
+const BOXED = new Set(['image', 'citation', 'citation_group', 'superscript', 'subscript', 'tag', 'abbreviation', 'ruby']);
 const WHOLE = new Set(['link', 'autolink', 'underline', 'insert', 'strike', 'delete']);
 
 // soul measures each word in an 8-bit font and stops at the width of the whole word, so a character past U+00FF, which
@@ -461,11 +459,11 @@ const WIDTH = '{\\kern1sp}';
 // soul reads \hl's argument letter by letter and breaks everything else apart, unless a box holds it.
 function boxes(nodes: AstNode[], context: Context, found: Boxes = new Map()): Boxes {
   for (const node of nodes) {
-    const children = node.children ?? [];
+    const children = inlines(node);
     boxes(children, context, found);
     if (WHOLE.has(node.type) || (!context.notes.silent && (isFootnote(node) || rubyHasFootnote(node))) || children.some((child) => found.get(child) === 'whole')) found.set(node, 'whole');
     // A box cannot wrap, so a font command stays outside where only a part of its content needs one.
-    else if (FONTS.has(node.type) ? children.length > 0 && children.every((child) => found.has(child)) : !LETTERS.has(node.type)) found.set(node, 'own');
+    else if (isBoxed(node) || (children.length > 0 && children.every((child) => found.has(child)))) found.set(node, 'own');
   }
   return found;
 }
@@ -476,7 +474,7 @@ function aroundDisplays(nodes: AstNode[]): AstNode[] | undefined {
   const flush = () => { if (run.some((node) => !isBlank(node))) parts.push({ type: 'highlight', children: run }); run = []; };
   for (let node of nodes) {
     const display = node.type === 'math' && node.display === true && !isUnsafeMath(node);
-    const children = FONTS.has(node.type) || node.type === 'link' ? aroundDisplays(node.children ?? []) : undefined;
+    const children = node.type === 'link' || !(WHOLE.has(node.type) || isFootnote(node) || isBoxed(node)) ? aroundDisplays(node.children ?? []) : undefined;
     if (!display && !children) {
       // TeX drops a space behind a display, but not one in a highlight.
       if (run.length === 0 && parts.at(-1)?.type === 'math' && node.type === 'text') node = { ...node, value: String(node.value ?? '').trimStart() };
@@ -491,8 +489,19 @@ function aroundDisplays(nodes: AstNode[]): AstNode[] | undefined {
 
 function isBlank(node: AstNode): boolean { return node.type === 'soft_break' || (node.type === 'text' && !String(node.value ?? '').trim()); }
 
+/** The inlines a node prints. An extension without content prints its fallback. */
+function inlines(node: AstNode): AstNode[] {
+  return node.children?.length ? node.children : node.type === 'inline_extension' && Array.isArray(node.fallback) ? node.fallback as AstNode[] : [];
+}
+
+function isBoxed(node: AstNode): boolean {
+  if (node.type === 'math') return !isUnsafeMath(node);
+  if (node.type === 'xref') return Boolean(node.href) || node.namespace === 'citation';
+  return BOXED.has(node.type) || (node.type === 'inline_extension' && (node.name === CITE_EXTENSION || node.name === 'cite'));
+}
+
 function highlightable(node: AstNode, context: Context, needed: Boxes, render: () => string): string {
-  if (!needed.has(node)) return LETTERS.has(node.type) && node.type !== 'raw_inline' ? render().replace(WIDE_END, `$&${WIDTH}`) : render();
+  if (!needed.has(node)) return inlines(node).length === 0 && node.type !== 'raw_inline' ? render().replace(WIDE_END, `$&${WIDTH}`) : render();
   const value = highlighted(context, 'box', render);
   return value && `\\mbox{${value}${WIDE.test(value) ? WIDTH : ''}}`;
 }
@@ -1132,12 +1141,13 @@ function raw(node: AstNode, context: Context, block: boolean): string {
   return block ? literalBlock(value) : `\\texttt{${escapeLatex(value)}}`;
 }
 
+const MATH_COMMANDS = new Set(['frac', 'dfrac', 'tfrac', 'sqrt', 'sum', 'prod', 'int', 'iint', 'iiint', 'oint', 'lim', 'log', 'ln', 'exp', 'sin', 'cos', 'tan', 'min', 'max', 'inf', 'sup', 'det', 'gcd', 'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'varepsilon', 'zeta', 'eta', 'theta', 'vartheta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'pi', 'varpi', 'rho', 'varrho', 'sigma', 'varsigma', 'tau', 'upsilon', 'phi', 'varphi', 'chi', 'psi', 'omega', 'Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega', 'mathrm', 'mathbf', 'mathit', 'mathsf', 'mathtt', 'mathcal', 'mathbb', 'mathfrak', 'operatorname', 'text', 'left', 'right', 'big', 'Big', 'bigg', 'Bigg', 'cdot', 'times', 'div', 'pm', 'mp', 'le', 'leq', 'ge', 'geq', 'ne', 'neq', 'approx', 'equiv', 'in', 'notin', 'subset', 'subseteq', 'supset', 'supseteq', 'cup', 'cap', 'land', 'lor', 'neg', 'forall', 'exists', 'partial', 'nabla', 'infty', 'ell', 'hbar', 'prime', 'dots', 'ldots', 'cdots', 'vdots', 'ddots', 'overline', 'underline', 'hat', 'widehat', 'bar', 'vec', 'dot', 'ddot', 'binom']);
+
 function isUnsafeMath(node: AstNode): boolean {
   const value = mathText(node);
-  const allowed = new Set(['frac', 'dfrac', 'tfrac', 'sqrt', 'sum', 'prod', 'int', 'iint', 'iiint', 'oint', 'lim', 'log', 'ln', 'exp', 'sin', 'cos', 'tan', 'min', 'max', 'inf', 'sup', 'det', 'gcd', 'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'varepsilon', 'zeta', 'eta', 'theta', 'vartheta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'pi', 'varpi', 'rho', 'varrho', 'sigma', 'varsigma', 'tau', 'upsilon', 'phi', 'varphi', 'chi', 'psi', 'omega', 'Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega', 'mathrm', 'mathbf', 'mathit', 'mathsf', 'mathtt', 'mathcal', 'mathbb', 'mathfrak', 'operatorname', 'text', 'left', 'right', 'big', 'Big', 'bigg', 'Bigg', 'cdot', 'times', 'div', 'pm', 'mp', 'le', 'leq', 'ge', 'geq', 'ne', 'neq', 'approx', 'equiv', 'in', 'notin', 'subset', 'subseteq', 'supset', 'supseteq', 'cup', 'cap', 'land', 'lor', 'neg', 'forall', 'exists', 'partial', 'nabla', 'infty', 'ell', 'hbar', 'prime', 'dots', 'ldots', 'cdots', 'vdots', 'ddots', 'overline', 'underline', 'hat', 'widehat', 'bar', 'vec', 'dot', 'ddot', 'binom']);
   const permittedEnvironments = /\\(?:begin|end)\{(?:matrix\*?|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|cases|aligned|gathered|split)\}/g;
   const commands = [...value.replace(permittedEnvironments, '').matchAll(/\\([A-Za-z@]+|.)/g)].map((match) => match[1]!);
-  return /[%#]|\^\^|\$/.test(value) || commands.some((name) => /^[A-Za-z@]+$/.test(name) && !allowed.has(name));
+  return /[%#]|\^\^|\$/.test(value) || commands.some((name) => /^[A-Za-z@]+$/.test(name) && !MATH_COMMANDS.has(name));
 }
 
 function mathText(node: AstNode): string { return String(node.value ?? plain(node)); }
