@@ -442,14 +442,20 @@ const LETTERS = new Set(['text', 'smart_punctuation', 'code', 'literal_inline', 
 const FONTS = new Set(['emphasis', 'strong', 'small_caps', 'span', 'highlight']);
 const WHOLE = new Set(['link', 'autolink', 'underline', 'insert', 'strike', 'delete']);
 
+// soul measures each word in an 8-bit font and stops at the width of the whole word, so a character past U+00FF, which
+// has no width in that font, is lost at the end of a word unless something with a width follows it.
+const WIDE = /[^\0-\xff]/u;
+const WIDE_END = /[^\0-\xff](?=[\s}-]|$)/gu;
+const WIDTH = '{\\kern1sp}';
+
 // soul reads \hl's argument letter by letter and breaks everything else apart, unless a box holds it.
 function highlightable(node: AstNode, context: Context, render: () => string): string {
   const isWhole = (item: AstNode): boolean => WHOLE.has(item.type) || (!context.notes.silent && hasFootnote(item)) || (item.children ?? []).some(isWhole);
   // A box cannot wrap, so a font command stays outside where only a part of its content needs one.
   const needsBox = (item: AstNode): boolean => isWhole(item) || (FONTS.has(item.type) ? (item.children ?? []).length > 0 && item.children!.every(needsBox) : !LETTERS.has(item.type));
-  if (!needsBox(node)) return render();
+  if (!needsBox(node)) return LETTERS.has(node.type) && node.type !== 'raw_inline' ? render().replace(WIDE_END, `$&${WIDTH}`) : render();
   const value = highlighted(context, 'box', render);
-  return value && `\\mbox{${value}}`;
+  return value && `\\mbox{${value}${WIDE.test(value) ? WIDTH : ''}}`;
 }
 
 function highlighted(context: Context, state: 'letters' | 'box', render: () => string): string {
