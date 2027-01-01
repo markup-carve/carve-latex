@@ -63,3 +63,13 @@ test('a highlight prints quotes, dashes and accented letters at the end of a wor
   assert.match(text, /H “q” – x/);
   assert.match(text, /A said “hello” now… a – b, miś, Łódź ż “end”\./);
 });
+
+test('a highlight inside a highlight adds no second one', () => {
+  assert.equal(tex('{=a {=b=} *{=c $`y`=}*=}\n'), '\\hl{a b \\textbf{c \\mbox{\\(y\\)}}}');
+  assert.equal(tex('{=a [b {=c=}](http://x.y)=} {=d=}\n'), '\\hl{a \\mbox{\\href{http://x.y}{b c}}} \\hl{d}');
+  assert.equal(tex('{=a^[n {=b=}]=}\n'), '\\hl{a\\mbox{\\textsuperscript{\\ref{fn:inline}}}}\\sbox0{\\footnotemark}\\footnotetext{\\label{fn:inline}n \\hl{b}}');
+});
+
+test('nested highlights build', { skip }, () => {
+  assert.match(pdfText('{=a {=b “q”=} c=} {={=d=}=}\n'), /a b “q” c d/);
+});
