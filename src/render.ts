@@ -43,6 +43,8 @@ type Context = {
   links: Map<string, AstNode>;
   /** Set inside a heading, caption or term, where the id of an inline cannot carry its own label. */
   moving?: boolean;
+  /** Set inside a highlight: where its text is written letter by letter, or inside a box. */
+  highlighted?: 'letters' | 'box';
   depth: { list: number; itemize: number; enumerate: number };
 };
 
@@ -323,9 +325,10 @@ function renderChildren(nodes: AstNode[], context: Context, blocks = false): str
     && !(node.type === 'soft_break' && nodes[index - 1]?.type === 'comment' && nodes[index - 1]?.form === 'line'));
   const rendered = kept.map((node, index) => {
     context.path.push(`${node.type}[${index}]`);
-    const value = blocks || BLOCK_TYPES.has(node.type) ? renderBlock(node, context) : renderInline(node, context);
+    const render = () => anchored(node, blocks || BLOCK_TYPES.has(node.type) ? renderBlock(node, context) : renderInline(node, context), context);
+    const value = context.highlighted === 'letters' ? highlightable(node, context, render) : render();
     context.path.pop();
-    return anchored(node, value, context);
+    return value;
   }).filter(Boolean);
   return blocks ? `${rendered.join('\n\n')}\n` : rendered.join('');
 }
@@ -380,7 +383,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'underline': return boxed(() => command('uline', content()));
     case 'strike': case 'delete': return boxed(() => command('sout', content()));
     case 'highlight': return boxed(() => {
-      const inner = movingInlines(node.children ?? [], context, (items) => highlightable(items, context));
+      const inner = movingInlines(node.children ?? [], context, (items) => highlighted(context, 'letters', () => renderChildren(items, context)));
       return `${inner.labels ? `\\phantomsection${inner.labels}` : ''}${command('hl', inner.text)}`;
     });
     case 'insert': return boxed(() => command('uline', content()));
@@ -431,12 +434,25 @@ function renderInline(node: AstNode, context: Context): string {
   }
 }
 
-const UNBREAKABLE = new Set(['link', 'autolink', 'underline', 'insert', 'strike', 'delete']);
+// What soul can read inside \hl: characters, and font commands around them.
+const LETTERS = new Set(['text', 'smart_punctuation', 'code', 'literal_inline', 'soft_break', 'hard_break', 'non_breaking_space',
+  'caption_number', 'symbol', 'mention', 'comment', 'critic_comment', 'raw_inline']);
+const FONTS = new Set(['emphasis', 'strong', 'small_caps', 'span', 'highlight']);
+const WHOLE = new Set(['link', 'autolink', 'underline', 'insert', 'strike', 'delete']);
 
-// soul reads \hl's argument letter by letter and breaks a link, a line from ulem or a note mark apart, unless a box holds it.
-function highlightable(nodes: AstNode[], context: Context): string {
-  const holdsUnbreakable = (item: AstNode): boolean => UNBREAKABLE.has(item.type) || (item.children ?? []).some(holdsUnbreakable);
-  return nodes.map((child) => { const value = renderChildren([child], context); return holdsUnbreakable(child) || (!context.notes.silent && hasFootnote(child)) ? `\\mbox{${value}}` : value; }).join('');
+// soul reads \hl's argument letter by letter and breaks everything else apart, unless a box holds it.
+function highlightable(node: AstNode, context: Context, render: () => string): string {
+  const isWhole = (item: AstNode): boolean => WHOLE.has(item.type) || (!context.notes.silent && hasFootnote(item)) || (item.children ?? []).some(isWhole);
+  // A box cannot wrap, so a font command stays outside where only a part of its content needs one.
+  const needsBox = (item: AstNode): boolean => isWhole(item) || (FONTS.has(item.type) ? (item.children ?? []).length > 0 && item.children!.every(needsBox) : !LETTERS.has(item.type));
+  if (!needsBox(node)) return render();
+  const value = highlighted(context, 'box', render);
+  return value && `\\mbox{${value}}`;
+}
+
+function highlighted(context: Context, state: 'letters' | 'box', render: () => string): string {
+  const outer = context.highlighted; context.highlighted = state;
+  try { return render(); } finally { if (outer === undefined) delete context.highlighted; else context.highlighted = outer; }
 }
 
 function link(node: AstNode, context: Context): string {
@@ -1074,7 +1090,9 @@ function math(node: AstNode, context: Context): string {
     return `\\texttt{${escapeLatex(value)}}`;
   }
   const id = nodeId(node);
-  if (node.display === true && id) return `\\begin{equation}\\label{${context.label(id)}}\n${value}\n\\end{equation}`;
+  if (node.display === true && id && !context.highlighted) return `\\begin{equation}\\label{${context.label(id)}}\n${value}\n\\end{equation}`;
+  // A box cannot hold a display.
+  if (node.display === true && context.highlighted) return `\\(\\displaystyle ${value}\\)`;
   return node.display === true ? `\\[${value}\\]` : `\\(${value}\\)`;
 }
 
