@@ -28,9 +28,36 @@ test('only the math in highlighted bold text sits in a box, so the text can wrap
   assert.equal(tex('{=*$`y`*=}\n'), '\\hl{\\mbox{\\textbf{\\(y\\)}}}');
 });
 
-test('display math in a highlight fits into its box', () => {
-  assert.equal(tex('{=x $$`y`=}\n'), '\\hl{x \\mbox{\\(\\displaystyle y\\)}}');
+test('a highlight ends in front of display math and starts again behind it', () => {
+  assert.equal(tex('{=x $$`y` z=}\n'), '\\hl{x }\\[y\\]\\hl{z}');
+  assert.equal(tex('{=$$`y`=}\n'), '\\[y\\]');
+  assert.equal(tex('{=x *b $$`\\begin{split}y\\end{split}` c*=}\n'), '\\hl{x }\\textbf{\\hl{b }\\[\\begin{split}y\\end{split}\\]\\hl{c}}');
+  assert.equal(tex('{=a {=b $$`y`=} c=}\n'), '\\hl{a }\\hl{b }\\[y\\]\\hl{ c}');
+  assert.equal(tex('{=[a $$`y`](http://x.y)=}\n'), '\\href{http://x.y}{\\hl{a }\\[y\\]}');
   assert.equal(tex('$$`y`\n'), '\\[y\\]');
+});
+
+test('an equation in a highlight keeps its number and one label', () => {
+  assert.equal(tex('{=x $$`y`{#eq}=} [l](#eq)\n'), '\\hl{x }\\begin{equation}\\label{eq}\ny\n\\end{equation} \\hyperref[eq]{l}');
+});
+
+test('display math prints inline in a highlight where LaTeX takes no display', () => {
+  const boxed = '\\hl{x \\mbox{\\(\\displaystyle \\begin{aligned}y\\end{aligned}\\)}}';
+  const highlight = '{=x $$`\\begin{split}y\\end{split}`{#eq}=}';
+  for (const source of [`|= H |\n| ${highlight} |\n`, `![a](a.svg)\n^ ${highlight}\n`, `:: ${highlight}\n: d\n`, `{^${highlight}^}\n`]) {
+    const { value, report } = renderCarve(source, { standalone: false });
+    assert.ok(value.includes(boxed), value);
+    assert.deepEqual(report.diagnostics.filter(({ code }) => code === 'unsupported-inline').map(({ fidelity }) => fidelity), ['degraded']);
+  }
+  assert.equal(tex('{=x {-$$`y`-}=}\n'), '\\hl{x \\mbox{\\sout{\\(\\displaystyle y\\)}}}');
+});
+
+test('highlighted equations build with their numbers', { skip }, () => {
+  const document = parseCarve('{=a $$`x`{#eq} b *c $$`\\begin{split}y&=1\\\\z&=2\\end{split}`{#two}*=} </#two>\n\n|= H |\n| {=t $$`\\begin{split}v&=3\\end{split}`=} |\n');
+  Object.assign(document.children[0].children.at(-1), { href: '#two' });
+  const output = join(mkdtempSync(join(tmpdir(), 'carve-latex-highlight-')), 'a.pdf');
+  compileAst(document, {}, { output });
+  assert.match(spawnSync('pdftotext', ['-layout', output, '-'], { encoding: 'utf8' }).stdout.replace(/\s+/g, ' '), /a x \(1\) b ?c y=1 \(2\) z=2 eq\. \(?2\)? H t ?v=3/);
 });
 
 test('a highlight with math, scripts, an image and a reference builds', { skip }, () => {

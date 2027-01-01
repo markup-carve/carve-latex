@@ -45,6 +45,8 @@ type Context = {
   moving?: boolean;
   /** Set inside a highlight: the boxes its nodes need where its text is written letter by letter, or that it is in a box. */
   highlighted?: Boxes | 'box';
+  /** Set where LaTeX takes no display, as in a caption, a term and struck text. */
+  inline?: boolean;
   /** Set where a highlight prints only its text, as in the table of contents. */
   unmarked?: boolean;
   depth: { list: number; itemize: number; enumerate: number };
@@ -380,17 +382,22 @@ function renderBlock(block: AstNode, context: Context): string {
 
 function renderInline(node: AstNode, context: Context): string {
   const content = () => renderChildren(node.children ?? [], context);
-  const boxed = (render: () => string) => withHeldNotes(context, () => inBox(context, render));
+  const boxed = (render: () => string) => withHeldNotes(context, () => inBox(context, () => inline(context, render)));
   switch (node.type) {
     case 'text': return escapeLatex(String(node.value ?? ''));
     case 'emphasis': return command('emph', content());
     case 'strong': return command('textbf', content());
     case 'underline': return boxed(() => command('uline', content()));
     case 'strike': case 'delete': return boxed(() => command('sout', content()));
-    case 'highlight': return context.unmarked || context.highlighted ? content() : boxed(() => {
-      const inner = movingInlines(node.children ?? [], context, (items) => highlighted(context, boxes(items, context), () => renderChildren(items, context)));
-      return `${inner.labels ? `\\phantomsection${inner.labels}` : ''}${command('hl', inner.text)}`;
-    });
+    case 'highlight': {
+      if (context.unmarked || context.highlighted) return content();
+      const parts = context.inline || context.inTable ? undefined : aroundDisplays(node.children ?? []);
+      if (parts) return renderChildren(parts, context);
+      return boxed(() => {
+        const inner = movingInlines(node.children ?? [], context, (items) => highlighted(context, boxes(items, context), () => renderChildren(items, context)));
+        return `${inner.labels ? `\\phantomsection${inner.labels}` : ''}${command('hl', inner.text)}`;
+      });
+    }
     case 'insert': return boxed(() => command('uline', content()));
     case 'subscript': return boxed(() => `\\textsubscript{${content()}}`);
     case 'superscript': return boxed(() => `\\textsuperscript{${content()}}`);
@@ -463,6 +470,27 @@ function boxes(nodes: AstNode[], context: Context, found: Boxes = new Map()): Bo
   return found;
 }
 
+// A highlight cannot hold a display, so it ends in front of one and starts again behind it. Undefined where it has none.
+function aroundDisplays(nodes: AstNode[]): AstNode[] | undefined {
+  const parts: AstNode[] = []; let run: AstNode[] = []; let found = false;
+  const flush = () => { if (run.some((node) => !isBlank(node))) parts.push({ type: 'highlight', children: run }); run = []; };
+  for (let node of nodes) {
+    const display = node.type === 'math' && node.display === true && !isUnsafeMath(node);
+    const children = FONTS.has(node.type) || node.type === 'link' ? aroundDisplays(node.children ?? []) : undefined;
+    if (!display && !children) {
+      // TeX drops a space behind a display, but not one in a highlight.
+      if (run.length === 0 && parts.at(-1)?.type === 'math' && node.type === 'text') node = { ...node, value: String(node.value ?? '').trimStart() };
+      run.push(node); continue;
+    }
+    flush(); found = true;
+    parts.push(children ? { ...node, type: node.type === 'highlight' ? 'span' : node.type, children } : node);
+  }
+  flush();
+  return found ? parts : undefined;
+}
+
+function isBlank(node: AstNode): boolean { return node.type === 'soft_break' || (node.type === 'text' && !String(node.value ?? '').trim()); }
+
 function highlightable(node: AstNode, context: Context, needed: Boxes, render: () => string): string {
   if (!needed.has(node)) return LETTERS.has(node.type) && node.type !== 'raw_inline' ? render().replace(WIDE_END, `$&${WIDTH}`) : render();
   const value = highlighted(context, 'box', render);
@@ -472,6 +500,11 @@ function highlightable(node: AstNode, context: Context, needed: Boxes, render: (
 function highlighted(context: Context, state: Boxes | 'box', render: () => string): string {
   const outer = context.highlighted; context.highlighted = state;
   try { return render(); } finally { if (outer === undefined) delete context.highlighted; else context.highlighted = outer; }
+}
+
+function inline(context: Context, render: () => string): string {
+  const outer = context.inline ?? false; context.inline = true;
+  try { return render(); } finally { context.inline = outer; }
 }
 
 function link(node: AstNode, context: Context): string {
@@ -653,7 +686,7 @@ function definitionList(node: AstNode, context: Context): string {
     let terms: AstNode[] = [];
     const flush = (item?: AstNode) => {
       const head = withHeldNotes(context, () => {
-        const inner = terms.map((term) => movingInlines([term], context, () => inBox(context, () => renderChildren(term.children ?? [], context))));
+        const inner = terms.map((term) => movingInlines([term], context, () => inBox(context, () => inline(context, () => renderChildren(term.children ?? [], context)))));
         const label = inner.map((term) => term.text).join('; ');
         const labels = inner.map((term) => term.labels).join('');
         terms = [];
@@ -755,7 +788,7 @@ function highlightDelimited(value: string, separator: string): string {
 // own character and the caption is rendered verbatim, so `A plot # of values`
 // and `Figure: A plot` both survive untouched.
 function caption(nodes: AstNode[], context: Context): string {
-  return renderChildren(withoutNumberLabel(nodes), context);
+  return inline(context, () => renderChildren(withoutNumberLabel(nodes), context));
 }
 
 // The list of figures takes the short text. A footnote there breaks the build,
@@ -1099,20 +1132,29 @@ function raw(node: AstNode, context: Context, block: boolean): string {
   return block ? literalBlock(value) : `\\texttt{${escapeLatex(value)}}`;
 }
 
-function math(node: AstNode, context: Context): string {
-  const value = String(node.value ?? plain(node));
+function isUnsafeMath(node: AstNode): boolean {
+  const value = mathText(node);
   const allowed = new Set(['frac', 'dfrac', 'tfrac', 'sqrt', 'sum', 'prod', 'int', 'iint', 'iiint', 'oint', 'lim', 'log', 'ln', 'exp', 'sin', 'cos', 'tan', 'min', 'max', 'inf', 'sup', 'det', 'gcd', 'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'varepsilon', 'zeta', 'eta', 'theta', 'vartheta', 'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'pi', 'varpi', 'rho', 'varrho', 'sigma', 'varsigma', 'tau', 'upsilon', 'phi', 'varphi', 'chi', 'psi', 'omega', 'Gamma', 'Delta', 'Theta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Upsilon', 'Phi', 'Psi', 'Omega', 'mathrm', 'mathbf', 'mathit', 'mathsf', 'mathtt', 'mathcal', 'mathbb', 'mathfrak', 'operatorname', 'text', 'left', 'right', 'big', 'Big', 'bigg', 'Bigg', 'cdot', 'times', 'div', 'pm', 'mp', 'le', 'leq', 'ge', 'geq', 'ne', 'neq', 'approx', 'equiv', 'in', 'notin', 'subset', 'subseteq', 'supset', 'supseteq', 'cup', 'cap', 'land', 'lor', 'neg', 'forall', 'exists', 'partial', 'nabla', 'infty', 'ell', 'hbar', 'prime', 'dots', 'ldots', 'cdots', 'vdots', 'ddots', 'overline', 'underline', 'hat', 'widehat', 'bar', 'vec', 'dot', 'ddot', 'binom']);
   const permittedEnvironments = /\\(?:begin|end)\{(?:matrix\*?|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|cases|aligned|gathered|split)\}/g;
   const commands = [...value.replace(permittedEnvironments, '').matchAll(/\\([A-Za-z@]+|.)/g)].map((match) => match[1]!);
-  const unsafe = /[%#]|\^\^|\$/.test(value) || commands.some((name) => /^[A-Za-z@]+$/.test(name) && !allowed.has(name));
-  if (unsafe) {
+  return /[%#]|\^\^|\$/.test(value) || commands.some((name) => /^[A-Za-z@]+$/.test(name) && !allowed.has(name));
+}
+
+function mathText(node: AstNode): string { return String(node.value ?? plain(node)); }
+
+function math(node: AstNode, context: Context): string {
+  const value = mathText(node);
+  if (isUnsafeMath(node)) {
     diagnostic(context, node, 'unsafe-math-degraded', 'Potentially executable TeX in math was rendered as inert text.', 'degraded');
     return `\\texttt{${escapeLatex(value)}}`;
   }
   const id = nodeId(node);
-  if (node.display === true && id && !context.highlighted) return `\\begin{equation}\\label{${context.label(id)}}\n${value}\n\\end{equation}`;
-  // A box cannot hold a display.
-  if (node.display === true && context.highlighted) return `\\(\\displaystyle ${value}\\)`;
+  if (node.display === true && context.highlighted) {
+    if (id && !context.notes.silent) diagnostic(context, node, 'unsupported-inline', `The equation "${id}" stands in a highlight that cannot hold a display, so it prints without its number.`, 'degraded');
+    // Only a display takes split.
+    return `\\(\\displaystyle ${value.replace(/\\(begin|end)\{split\}/g, '\\$1{aligned}')}\\)`;
+  }
+  if (node.display === true && id) return `\\begin{equation}\\label{${context.label(id)}}\n${value}\n\\end{equation}`;
   return node.display === true ? `\\[${value}\\]` : `\\(${value}\\)`;
 }
 
