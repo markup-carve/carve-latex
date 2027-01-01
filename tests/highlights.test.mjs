@@ -36,3 +36,16 @@ test('display math in a highlight fits into its box', () => {
 test('a highlight with math, scripts, an image and a reference builds', { skip }, () => {
   assert.match(pdfText('{=x $`y`=} {=*b $`z`*=} {=a {^up^} {,dn,} ![alt](a.svg) </#t>=} {=w $$`v`=}\n\n{#t}\n= T\n'), /x y b z a up dn alt section 1 w v/);
 });
+
+test('a highlight in a heading leaves the table of contents, bookmarks and running heads plain', () => {
+  assert.equal(tex('= Head {=mark=}\n'), '\\section[{Head mark}]{Head \\hl{mark}}\\label{Head-mark}');
+  assert.equal(tex('== *a {=b*=} {=c $`y`=}^[n]\n').split('\\label')[0].match(/\[\{(.*?)\}\]/)[1].includes('\\hl'), false);
+  assert.equal(tex('= {=a *b* $`y`=}^[n]\n').split(']{')[0], '\\section[{a \\textbf{b} \\(y\\)}');
+  assert.equal(tex('= Head {=mark=}\n', { numberedHeadings: false }), '\\section*{Head \\hl{mark}}\\label{Head-mark}');
+});
+
+test('a highlight in a heading builds and prints', { skip }, () => {
+  const text = pdfText('= Head {=mark=}\n\n== Sub {=*b* $`y`=}\n\nText </#Head-mark>.\n', { tableOfContents: true });
+  assert.match(text, /Contents 1 Head mark 2 1\.1 Sub b y/);
+  assert.equal(text.match(/Head mark/g).length, 2);
+});
