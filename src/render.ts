@@ -1159,10 +1159,11 @@ function math(node: AstNode, context: Context): string {
     return `\\texttt{${escapeLatex(value)}}`;
   }
   const id = nodeId(node);
-  if (node.display === true && (context.highlighted || context.unmarked)) {
+  // Only a display takes split, and a bookmark stops the build at gathered.
+  if (context.unmarked) return `\\(${value.replace(/\\(begin|end)\{(?:split|gathered)\}/g, '\\$1{aligned}')}\\)`;
+  if (node.display === true && context.highlighted) {
     if (id && !context.notes.silent) diagnostic(context, node, 'unsupported-inline', `The equation "${id}" stands in a highlight that cannot hold a display, so it prints without its number.`, 'degraded');
-    // Only a display takes split.
-    return `\\(${context.unmarked ? '' : '\\displaystyle '}${value.replace(/\\(begin|end)\{split\}/g, '\\$1{aligned}')}\\)`;
+    return `\\(\\displaystyle ${value.replace(/\\(begin|end)\{split\}/g, '\\$1{aligned}')}\\)`;
   }
   if (node.display === true && id) return `\\begin{equation}\\label{${context.label(id)}}\n${value}\n\\end{equation}`;
   return node.display === true ? `\\[${value}\\]` : `\\(${value}\\)`;
