@@ -45,7 +45,7 @@ type Context = {
   moving?: boolean;
   /** Set inside a highlight: the boxes its nodes need where its text is written letter by letter, or that it is in a box. */
   highlighted?: Boxes | 'box';
-  /** Set where LaTeX takes no display, as in a caption, a term and struck text. */
+  /** Set where LaTeX takes no display, as in a caption, a title, a term and struck text. */
   inline?: boolean;
   /** Set where a highlight prints only its text and math prints inline, as in the table of contents. */
   unmarked?: boolean;
@@ -1048,7 +1048,7 @@ const STRUCTURAL_KINDS = ['abstract', 'acknowledgements', 'epigraph', 'appendix'
 
 function admonition(node: AstNode, context: Context): string {
   const kind = String(node.kind ?? 'remark').toLowerCase();
-  const title = Array.isArray(node.title) ? renderChildren(node.title as AstNode[], context).trim() : '';
+  const title = Array.isArray(node.title) ? inline(context, () => renderChildren(node.title as AstNode[], context)).trim() : '';
   // A notice kind gets its own environment so a warning does not print
   // "Remark". Theorem kinds keep the names the templates already declare.
   const name = THEOREM_KINDS.includes(kind) ? kind : NOTICE_KINDS.includes(kind) ? `carve${kind}` : undefined;
@@ -1061,7 +1061,7 @@ function admonition(node: AstNode, context: Context): string {
 
 function div(node: AstNode, context: Context): string {
   const name = (classes(node)[0] ?? '').toLowerCase();
-  const title = () => (Array.isArray(node.title) ? renderChildren(node.title as AstNode[], context).trim() : '');
+  const title = () => (Array.isArray(node.title) ? inline(context, () => renderChildren(node.title as AstNode[], context)).trim() : '');
   const body = () => renderChildren(node.children ?? [], context, true);
   if (STRUCTURAL_KINDS.includes(name)) {
     // \begin{abstract} and \appendix take no title, so say so rather than

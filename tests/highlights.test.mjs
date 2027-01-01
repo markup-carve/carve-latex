@@ -44,7 +44,7 @@ test('an equation in a highlight keeps its number and one label', () => {
 test('display math prints inline in a highlight where LaTeX takes no display', () => {
   const boxed = '\\hl{x \\mbox{\\(\\displaystyle \\begin{aligned}y\\end{aligned}\\)}}';
   const highlight = '{=x $$`\\begin{split}y\\end{split}`{#eq}=}';
-  for (const source of [`|= H |\n| ${highlight} |\n`, `![a](a.svg)\n^ ${highlight}\n`, `:: ${highlight}\n: d\n`, `{^${highlight}^}\n`]) {
+  for (const source of [`|= H |\n| ${highlight} |\n`, `![a](a.svg)\n^ ${highlight}\n`, `:: ${highlight}\n: d\n`, `::: note "${highlight}"\nd\n:::\n`, `::: theorem "${highlight}"\nd\n:::\n`, `{^${highlight}^}\n`]) {
     const { value, report } = renderCarve(source, { standalone: false });
     assert.ok(value.includes(boxed), value);
     assert.deepEqual(report.diagnostics.filter(({ code }) => code === 'unsupported-inline').map(({ fidelity }) => fidelity), ['degraded']);
