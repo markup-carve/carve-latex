@@ -47,7 +47,7 @@ type Context = {
   highlighted?: Boxes | 'box';
   /** Set where LaTeX takes no display, as in a caption, a term and struck text. */
   inline?: boolean;
-  /** Set where a highlight prints only its text, as in the table of contents. */
+  /** Set where a highlight prints only its text and math prints inline, as in the table of contents. */
   unmarked?: boolean;
   depth: { list: number; itemize: number; enumerate: number };
 };
@@ -599,14 +599,14 @@ function heading(node: AstNode, context: Context): string {
   const star = context.options.numberedHeadings ? '' : '*';
   const id = nodeId(node);
   const label = id ? `\\label{${context.label(id)}}` : '';
-  const nodes = node.children ?? []; const before = context.notes.references;
+  const nodes = node.children ?? [];
   const inner = movingInlines(nodes, context);
   // A starred heading takes no short text and prints nowhere else.
-  const short = !star && (context.notes.references > before || inner.text.includes('\\hl{')) ? `[{${navigationText(nodes, context)}}]` : '';
-  return `\\${name}${star}${short}{${inner.text}}${label}${inner.labels}`;
+  const short = star ? inner.text : navigationText(nodes, context);
+  return `\\${name}${star}${short === inner.text ? '' : `[{${short}}]`}{${inner.text}}${label}${inner.labels}`;
 }
 
-/** The text of a heading for the table of contents, bookmarks and running heads, where a footnote or a highlight stops the build. */
+/** The text of a heading for the table of contents, bookmarks and running heads, where a footnote, a highlight or a display stops the build. */
 function navigationText(nodes: AstNode[], context: Context): string {
   const { notes, diagnostics } = context; const outer = notes.silent; const reported = diagnostics.length;
   notes.silent = true; context.unmarked = true;
@@ -1149,10 +1149,10 @@ function math(node: AstNode, context: Context): string {
     return `\\texttt{${escapeLatex(value)}}`;
   }
   const id = nodeId(node);
-  if (node.display === true && context.highlighted) {
+  if (node.display === true && (context.highlighted || context.unmarked)) {
     if (id && !context.notes.silent) diagnostic(context, node, 'unsupported-inline', `The equation "${id}" stands in a highlight that cannot hold a display, so it prints without its number.`, 'degraded');
     // Only a display takes split.
-    return `\\(\\displaystyle ${value.replace(/\\(begin|end)\{split\}/g, '\\$1{aligned}')}\\)`;
+    return `\\(${context.unmarked ? '' : '\\displaystyle '}${value.replace(/\\(begin|end)\{split\}/g, '\\$1{aligned}')}\\)`;
   }
   if (node.display === true && id) return `\\begin{equation}\\label{${context.label(id)}}\n${value}\n\\end{equation}`;
   return node.display === true ? `\\[${value}\\]` : `\\(${value}\\)`;

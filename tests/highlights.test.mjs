@@ -109,3 +109,15 @@ test('a word deep inside nested spans of a highlight takes no longer than a flat
   assert.equal(value.trim(), '\\hl{w}');
   assert.ok(performance.now() - started < 500);
 });
+
+test('display math in a heading prints inline in the table of contents, without number and label', () => {
+  assert.equal(tex('= T {=$$`y`=}\n'), '\\section[{T \\(y\\)}]{T \\[y\\]}\\label{T-y}');
+  assert.equal(tex('= T $$`\\begin{split}y\\end{split}`{#eq}\n'), '\\section[{T \\(\\begin{aligned}y\\end{aligned}\\)}]{T \\begin{equation}\\label{eq}\n\\begin{split}y\\end{split}\n\\end{equation}}\\label{T-begin-split-y-end-split}');
+  assert.equal(tex('= T $`y`\n'), '\\section{T \\(y\\)}\\label{T-y}');
+  assert.equal(tex('= T $$`y`\n', { numberedHeadings: false }), '\\section*{T \\[y\\]}\\label{T-y}');
+});
+
+test('a heading with display math builds and prints in the table of contents', { skip }, () => {
+  const text = pdfText('= T $$`x`{#eq}\n\n== U {=a $$`\\begin{split}y&=1\\\\z&=2\\end{split}` b=}\n', { tableOfContents: true });
+  assert.match(text, /Contents 1 T ?x .*1 T x \(1\) 1\.1 U ?a /);
+});
