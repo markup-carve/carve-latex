@@ -49,3 +49,17 @@ test('a highlight in a heading builds and prints', { skip }, () => {
   assert.match(text, /Contents 1 Head mark 2 1\.1 Sub b y/);
   assert.equal(text.match(/Head mark/g).length, 2);
 });
+
+test('a highlighted word keeps its last character when that is past U+00FF', () => {
+  const mark = '{\\kern1sp}';
+  assert.equal(tex('{=“q” – é=}\n'), `\\hl{“q”${mark} –${mark} é}`);
+  assert.equal(tex('{=Łódź x *miś* `č`=}\n'), `\\hl{Łódź${mark} x \\textbf{miś${mark}} \\texttt{č${mark}}}`);
+  assert.equal(tex('{=żółw-miś [ż](http://x.y)=}\n'), `\\hl{żółw-miś${mark} \\mbox{\\href{http://x.y}{ż}${mark}}}`);
+  assert.equal(tex('“q” – {_ź_}\n'), '“q” – \\uline{ź}');
+});
+
+test('a highlight prints quotes, dashes and accented letters at the end of a word', { skip }, () => {
+  const text = pdfText('= H {=“q” – x=}\n\nA {=said “hello” now… a – b, *miś*, `Łódź` [ż](http://x.y) “end”=}.\n');
+  assert.match(text, /H “q” – x/);
+  assert.match(text, /A said “hello” now… a – b, miś, Łódź ż “end”\./);
+});
