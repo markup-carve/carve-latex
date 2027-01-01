@@ -45,6 +45,8 @@ type Context = {
   moving?: boolean;
   /** Set inside a highlight: where its text is written letter by letter, or inside a box. */
   highlighted?: 'letters' | 'box';
+  /** Set where a highlight prints only its text, as in the table of contents. */
+  unmarked?: boolean;
   depth: { list: number; itemize: number; enumerate: number };
 };
 
@@ -382,7 +384,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'strong': return command('textbf', content());
     case 'underline': return boxed(() => command('uline', content()));
     case 'strike': case 'delete': return boxed(() => command('sout', content()));
-    case 'highlight': return boxed(() => {
+    case 'highlight': return context.unmarked ? content() : boxed(() => {
       const inner = movingInlines(node.children ?? [], context, (items) => highlighted(context, 'letters', () => renderChildren(items, context)));
       return `${inner.labels ? `\\phantomsection${inner.labels}` : ''}${command('hl', inner.text)}`;
     });
@@ -550,15 +552,15 @@ function heading(node: AstNode, context: Context): string {
   const nodes = node.children ?? []; const before = context.notes.references;
   const inner = movingInlines(nodes, context);
   // A starred heading takes no short text and prints nowhere else.
-  const short = !star && context.notes.references > before ? `[{${withoutNotes(nodes, context)}}]` : '';
+  const short = !star && (context.notes.references > before || inner.text.includes('\\hl{')) ? `[{${navigationText(nodes, context)}}]` : '';
   return `\\${name}${star}${short}{${inner.text}}${label}${inner.labels}`;
 }
 
-/** The text of a heading for the table of contents, bookmarks and running heads, where a footnote stops the build. */
-function withoutNotes(nodes: AstNode[], context: Context): string {
+/** The text of a heading for the table of contents, bookmarks and running heads, where a footnote or a highlight stops the build. */
+function navigationText(nodes: AstNode[], context: Context): string {
   const { notes, diagnostics } = context; const outer = notes.silent; const reported = diagnostics.length;
-  notes.silent = true;
-  try { return movingInlines(nodes, context).text; } finally { notes.silent = outer; diagnostics.length = reported; }
+  notes.silent = true; context.unmarked = true;
+  try { return movingInlines(nodes, context).text; } finally { notes.silent = outer; delete context.unmarked; diagnostics.length = reported; }
 }
 
 // LaTeX stops with "Too deeply nested" past six nested lists, or four of one
