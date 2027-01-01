@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { compileAst, parseCarve, renderCarve } from '../dist/index.js';
+import { compileAst, parseCarve, renderAst, renderCarve } from '../dist/index.js';
 
 const tex = (source, options = {}) => renderCarve(source, { standalone: false, ...options }).value.trim();
 const skip = ['lualatex', 'pdftotext'].some((tool) => spawnSync(tool, ['-v']).error);
@@ -72,4 +72,13 @@ test('a highlight inside a highlight adds no second one', () => {
 
 test('nested highlights build', { skip }, () => {
   assert.match(pdfText('{=a {=b “q”=} c=} {={=d=}=}\n'), /a b “q” c d/);
+});
+
+test('a word deep inside nested spans of a highlight takes no longer than a flat one', () => {
+  let node = { type: 'text', value: 'w' };
+  for (let depth = 0; depth < 190; depth += 1) node = { type: 'span', children: [node] };
+  const started = performance.now();
+  const { value } = renderAst({ type: 'document', children: [{ type: 'paragraph', children: [{ type: 'highlight', children: [node] }] }] }, { standalone: false });
+  assert.equal(value.trim(), '\\hl{w}');
+  assert.ok(performance.now() - started < 500);
 });

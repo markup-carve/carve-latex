@@ -43,12 +43,15 @@ type Context = {
   links: Map<string, AstNode>;
   /** Set inside a heading, caption or term, where the id of an inline cannot carry its own label. */
   moving?: boolean;
-  /** Set inside a highlight: where its text is written letter by letter, or inside a box. */
-  highlighted?: 'letters' | 'box';
+  /** Set inside a highlight: the boxes its nodes need where its text is written letter by letter, or that it is in a box. */
+  highlighted?: Boxes | 'box';
   /** Set where a highlight prints only its text, as in the table of contents. */
   unmarked?: boolean;
   depth: { list: number; itemize: number; enumerate: number };
 };
+
+/** The nodes of a highlight that need a box, and whether every node around such a one needs to be in it. */
+type Boxes = Map<AstNode, 'own' | 'whole'>;
 
 type Notes = {
   /** Definitions by file and key, and by key alone for a reference its own file cannot resolve. */
@@ -328,7 +331,7 @@ function renderChildren(nodes: AstNode[], context: Context, blocks = false): str
   const rendered = kept.map((node, index) => {
     context.path.push(`${node.type}[${index}]`);
     const render = () => anchored(node, blocks || BLOCK_TYPES.has(node.type) ? renderBlock(node, context) : renderInline(node, context), context);
-    const value = context.highlighted === 'letters' ? highlightable(node, context, render) : render();
+    const value = context.highlighted instanceof Map ? highlightable(node, context, context.highlighted, render) : render();
     context.path.pop();
     return value;
   }).filter(Boolean);
@@ -385,7 +388,7 @@ function renderInline(node: AstNode, context: Context): string {
     case 'underline': return boxed(() => command('uline', content()));
     case 'strike': case 'delete': return boxed(() => command('sout', content()));
     case 'highlight': return context.unmarked || context.highlighted ? content() : boxed(() => {
-      const inner = movingInlines(node.children ?? [], context, (items) => highlighted(context, 'letters', () => renderChildren(items, context)));
+      const inner = movingInlines(node.children ?? [], context, (items) => highlighted(context, boxes(items, context), () => renderChildren(items, context)));
       return `${inner.labels ? `\\phantomsection${inner.labels}` : ''}${command('hl', inner.text)}`;
     });
     case 'insert': return boxed(() => command('uline', content()));
@@ -449,16 +452,24 @@ const WIDE_END = /[^\0-\xff](?=[\s}-]|$)/gu;
 const WIDTH = '{\\kern1sp}';
 
 // soul reads \hl's argument letter by letter and breaks everything else apart, unless a box holds it.
-function highlightable(node: AstNode, context: Context, render: () => string): string {
-  const isWhole = (item: AstNode): boolean => WHOLE.has(item.type) || (!context.notes.silent && hasFootnote(item)) || (item.children ?? []).some(isWhole);
-  // A box cannot wrap, so a font command stays outside where only a part of its content needs one.
-  const needsBox = (item: AstNode): boolean => isWhole(item) || (FONTS.has(item.type) ? (item.children ?? []).length > 0 && item.children!.every(needsBox) : !LETTERS.has(item.type));
-  if (!needsBox(node)) return LETTERS.has(node.type) && node.type !== 'raw_inline' ? render().replace(WIDE_END, `$&${WIDTH}`) : render();
+function boxes(nodes: AstNode[], context: Context, found: Boxes = new Map()): Boxes {
+  for (const node of nodes) {
+    const children = node.children ?? [];
+    boxes(children, context, found);
+    if (WHOLE.has(node.type) || (!context.notes.silent && (isFootnote(node) || rubyHasFootnote(node))) || children.some((child) => found.get(child) === 'whole')) found.set(node, 'whole');
+    // A box cannot wrap, so a font command stays outside where only a part of its content needs one.
+    else if (FONTS.has(node.type) ? children.length > 0 && children.every((child) => found.has(child)) : !LETTERS.has(node.type)) found.set(node, 'own');
+  }
+  return found;
+}
+
+function highlightable(node: AstNode, context: Context, needed: Boxes, render: () => string): string {
+  if (!needed.has(node)) return LETTERS.has(node.type) && node.type !== 'raw_inline' ? render().replace(WIDE_END, `$&${WIDTH}`) : render();
   const value = highlighted(context, 'box', render);
   return value && `\\mbox{${value}${WIDE.test(value) ? WIDTH : ''}}`;
 }
 
-function highlighted(context: Context, state: 'letters' | 'box', render: () => string): string {
+function highlighted(context: Context, state: Boxes | 'box', render: () => string): string {
   const outer = context.highlighted; context.highlighted = state;
   try { return render(); } finally { if (outer === undefined) delete context.highlighted; else context.highlighted = outer; }
 }
@@ -762,7 +773,8 @@ function captionCommand(value: unknown, context: Context): string {
 
 function isFootnote(node: AstNode): boolean { return node.type === 'inline_footnote' || node.type === 'footnote_ref'; }
 type RubyPair = { base?: AstNode[]; annotation?: AstNode[] };
-function hasFootnote(node: AstNode): boolean { return isFootnote(node) || [...(node.children ?? []), ...((node.pairs as RubyPair[] | undefined) ?? []).flatMap(({ base = [], annotation = [] }) => [...base, ...annotation])].some(hasFootnote); }
+function rubyHasFootnote(node: AstNode): boolean { return ((node.pairs as RubyPair[] | undefined) ?? []).some(({ base = [], annotation = [] }) => [...base, ...annotation].some(hasFootnote)); }
+function hasFootnote(node: AstNode): boolean { return isFootnote(node) || rubyHasFootnote(node) || (node.children ?? []).some(hasFootnote); }
 function figureLabel(node: AstNode, context: Context): string {
   const id = nodeId(node) ?? nodeId(node.caption as AstNode ?? { type: 'caption' });
   return id ? `\n\\label{${context.label(id)}}` : '';
