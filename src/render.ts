@@ -471,17 +471,22 @@ function boxes(nodes: AstNode[], context: Context, found: Boxes = new Map()): Bo
 // A highlight cannot hold a display, so it ends in front of one and starts again behind it. Undefined where it has none.
 function aroundDisplays(nodes: AstNode[]): AstNode[] | undefined {
   const parts: AstNode[] = []; let run: AstNode[] = []; let found = false;
-  const flush = () => { if (run.some((node) => !isBlank(node))) parts.push({ type: 'highlight', children: run }); run = []; };
+  const flush = (next?: AstNode) => {
+    if (run.some((node) => !isBlank(node))) parts.push({ type: 'highlight', children: run });
+    // A space between two font commands stays, one beside a display does not.
+    else if (next?.type !== 'math' && parts.at(-1)?.type !== 'math') parts.push(...run);
+    run = [];
+  };
   for (let node of nodes) {
     const display = node.type === 'math' && node.display === true && !isUnsafeMath(node);
-    const children = node.type === 'link' || !(WHOLE.has(node.type) || isFootnote(node) || isBoxed(node)) ? aroundDisplays(node.children ?? []) : undefined;
+    const children = node.type === 'link' || !(WHOLE.has(node.type) || isFootnote(node) || isBoxed(node)) ? aroundDisplays(inlines(node)) : undefined;
     if (!display && !children) {
       // TeX drops a space behind a display, but not one in a highlight.
       if (run.length === 0 && parts.at(-1)?.type === 'math' && node.type === 'text') node = { ...node, value: String(node.value ?? '').trimStart() };
       run.push(node); continue;
     }
-    flush(); found = true;
-    parts.push(children ? { ...node, type: node.type === 'highlight' ? 'span' : node.type, children } : node);
+    flush(node); found = true;
+    parts.push(children ? { ...node, type: node.type === 'highlight' ? 'span' : node.type, [node.children?.length ? 'children' : 'fallback']: children } : node);
   }
   flush();
   return found ? parts : undefined;

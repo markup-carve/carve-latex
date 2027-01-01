@@ -41,6 +41,18 @@ test('an equation in a highlight keeps its number and one label', () => {
   assert.equal(tex('{=x $$`y`{#eq}=} [l](#eq)\n'), '\\hl{x }\\begin{equation}\\label{eq}\ny\n\\end{equation} \\hyperref[eq]{l}');
 });
 
+test('the space between two font commands with a display in them stays', () => {
+  assert.equal(tex('{=*a $$`x` b* /c $$`y` d/=}\n'), '\\textbf{\\hl{a }\\[x\\]\\hl{b}} \\emph{\\hl{c }\\[y\\]\\hl{d}}');
+});
+
+test('a highlight ends in front of a display in the fallback of an extension', () => {
+  const math = { type: 'math', display: true, value: 'y', attrs: { id: 'eq' } };
+  const extension = { type: 'inline_extension', name: 'x', children: [], fallback: [{ type: 'text', value: 'a ' }, math, { type: 'text', value: ' b' }] };
+  const ast = { type: 'document', children: [{ type: 'paragraph', children: [{ type: 'highlight', children: [extension] }] }] };
+  const { value } = renderAst(ast, { standalone: false });
+  assert.match(value, /\\hl\{a \}\\begin\{equation\}\\label\{[^}]*eq\}\ny\n\\end\{equation\}\\hl\{b\}/);
+});
+
 test('display math prints inline in a highlight where LaTeX takes no display', () => {
   const boxed = '\\hl{x \\mbox{\\(\\displaystyle \\begin{aligned}y\\end{aligned}\\)}}';
   const highlight = '{=x $$`\\begin{split}y\\end{split}`{#eq}=}';
